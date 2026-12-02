@@ -11,15 +11,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 1단계를 4개의 작은 단계로 나눠 진행 중입니다.
 
 1. 가상환경 활성화 확인 + `requirements.txt` — 완료. 가상환경은 `my_venv/`(venv, pip)이고 활성화는 `source my_venv/bin/activate`입니다. 설치된 패키지가 없어서 `requirements.txt`는 첫 패키지(FastAPI 등)를 설치할 때 `pip freeze`로 만들기로 했습니다.
-2. Git/GitHub — **진행 중**.
-   - 완료: `git init`, 프로젝트 루트에 `.gitignore` 작성(toptal 템플릿: macOS, Python, VSCode). 처음에 `.git/` 안에 만들어서 적용되지 않았고, 루트로 옮겨 해결했습니다.
-   - 미해결: 템플릿의 `# Environments`에 `venv/`, `.venv`는 있지만 `my_venv/`가 없어서 `git status`에 `my_venv/`가 계속 보입니다. 사용자가 원인을 찾아 직접 `.gitignore`에 추가하고 `my_venv/`가 사라지는지 확인할 차례입니다.
-   - 사용자에게 남은 질문: `my_venv/`를 커밋하면 어떤 문제가 생기는가(용량, 재현성).
-   - 남은 작업: 첫 커밋, GitHub 저장소 생성과 연결(push).
+2. Git/GitHub — 완료.
+   - `git init`, 프로젝트 루트에 `.gitignore` 작성(toptal 템플릿 + `my_venv` 직접 추가). `.git/` 안에 잘못 만든 것은 루트로 옮겨 해결했습니다.
+   - `my_venv/`를 커밋하면 안 되는 이유(용량, 경로 종속으로 이식 불가, 대신 `requirements.txt` 공유)를 사용자가 이해했습니다.
+   - 첫 커밋(`a8f60ad`), 브랜치를 `master`에서 `main`으로 변경, GitHub 저장소(`https://github.com/oh-min-suk/stock_web`)를 `origin`으로 연결해 push 완료. 처음 push 실패는 원격 주소 오류였습니다.
+   - 기본 흐름(`git add` → `git commit` → `git push`)을 사용자가 설명할 수 있습니다.
 3. 디렉터리 구조 설계 — 아직 시작하지 않음.
 4. 환경변수 관리(`.env`, 이미 `.gitignore`에 포함) — 아직 시작하지 않음.
 
-다음 세션은 2단계의 `.gitignore`에 `my_venv/` 추가 확인부터 이어가세요. 정답을 바로 알려주지 말고 사용자가 먼저 답하게 합니다.
+다음 세션은 3단계(디렉터리 구조 설계)부터 이어가세요. 구조를 바로 제시하지 말고 개념을 먼저 설명한 뒤 사용자가 먼저 생각해 보게 합니다.
 
 ## 프로젝트 개요
 
