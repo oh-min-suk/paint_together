@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-1·2단계의 남은 항목을 처리한 뒤 3단계(PostgreSQL + SQLAlchemy)를 이어갑니다. `frontend/`는 비어 있고, 린트/테스트 설정은 아직 없습니다.
+3단계(PostgreSQL + SQLAlchemy) 진행 중. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -48,9 +48,9 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(아직 테이�
 - 폴더 이름 변경으로 깨진 가상환경을 `.venv/`로 재생성했고 `.gitignore`도 수정했습니다. 절대 경로가 스크립트에 박히는 원인을 이해 확인했습니다.
 - 사용자는 SQLD 보유라 DB 기초 설명은 짧게 합니다.
 
-### 1·2단계에 남은 항목 (3단계를 계속하기 전에 처리)
+### 1·2단계 마무리 항목
 
-- `config/settings.py` 완료(상대 경로는 실행 위치 기준임을 이해 확인). 브랜치 전략은 GitHub Flow(`feature/*` → PR → `main`)로 정했습니다. Pydantic 요청 검증 완료(`POST /projects`, 데코레이터와 함수 매개변수의 차이 이해 확인). `feature/request-validation`의 커밋·PR 실습 후 남은 것: API 테스트 환경.
+- `config/settings.py` 완료(상대 경로는 실행 위치 기준임을 이해 확인). 브랜치 전략은 GitHub Flow(`feature/*` → PR → `main`)로 정했습니다. Pydantic 요청 검증 완료(`POST /projects`, 데코레이터와 함수 매개변수의 차이 이해 확인). PR #1 병합까지 실습 완료. API 테스트 환경(`pytest`, `httpx2`, `backend/tests/`)도 완료했습니다. 1·2단계 백엔드 항목은 끝났고 다음은 3단계 DB입니다.
 
 ### 다음 세션
 
