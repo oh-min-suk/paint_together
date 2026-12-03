@@ -58,7 +58,7 @@
   - [x] Pydantic 기반 요청 데이터 검증
   - [x] HTTP 상태 코드 및 예외 처리
   - [x] API 문서 확인 환경 (`/docs`)
-  - [ ] API 테스트 환경 구축
+  - [x] API 테스트 환경 구축
 
 - **3. PostgreSQL 및 SQLAlchemy 구축**
   - [ ] 데이터베이스 및 테이블 설계 (데이터베이스 생성 완료)
