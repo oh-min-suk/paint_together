@@ -36,8 +36,8 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(아직 테이�
   - 현재: `api`, `schemas`, `db`, `config`. 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
   - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
-- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/stocks.py`(`APIRouter`, `GET /stocks/{ticker}`, 임시 `DB` 딕셔너리, 없으면 404 + `detail`), `schemas/stock.py`(`StockResponse`).
-  - `stocks.py`·`stock.py`는 연습 코드입니다. 3단계 CRUD에서 같은 패턴으로 픽셀아트 프로젝트 API로 바꿉니다.
+- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/images.py`(`GET /stocks/{ticker}`, 임시 `DB` 딕셔너리, 없으면 404 + `detail`), `schemas/image.py`(`StockResponse`), `api/projects.py`(`POST /projects`, 201), `schemas/project.py`(`ProjectCreate`).
+  - `images.py`·`image.py`는 이름만 바꾼 주식 연습 코드입니다. 3단계 CRUD에서 같은 패턴으로 픽셀아트 프로젝트 API로 바꿉니다.
 - Git: 브랜치 `main`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
@@ -50,7 +50,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(아직 테이�
 
 ### 1·2단계에 남은 항목 (3단계를 계속하기 전에 처리)
 
-- `config/settings.py` 완료(상대 경로는 실행 위치 기준임을 이해 확인). 남은 순서: 브랜치 전략(설명 중) → Pydantic 요청 검증 → API 테스트 환경.
+- `config/settings.py` 완료(상대 경로는 실행 위치 기준임을 이해 확인). 브랜치 전략은 GitHub Flow(`feature/*` → PR → `main`)로 정했습니다. Pydantic 요청 검증 완료(`POST /projects`, 데코레이터와 함수 매개변수의 차이 이해 확인). `feature/request-validation`의 커밋·PR 실습 후 남은 것: API 테스트 환경.
 
 ### 다음 세션
 

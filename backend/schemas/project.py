@@ -1,0 +1,6 @@
+from pydantic import BaseModel, Field
+
+class ProjectCreate(BaseModel):
+    title:str = Field(min_length = 1, max_length = 50)
+    width:int = Field(ge = 8, le = 128)
+    height:int = Field(ge = 8, le = 128)

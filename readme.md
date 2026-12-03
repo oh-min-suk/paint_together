@@ -49,13 +49,13 @@
   - [x] 프로젝트 디렉터리 구조 설계
   - [x] FastAPI 개발 환경 구축
   - [x] 환경변수 및 설정 파일 관리
-  - [ ] 브랜치 전략 수립
+  - [x] 브랜치 전략 수립 (GitHub Flow: `main` + `feature/*`, Pull Request로 병합)
 
 - **2. FastAPI 및 REST API 구축**
   - [x] FastAPI 서버 초기 설정 및 실행
   - [x] API 라우터 및 엔드포인트 설계 (연습용 API)
   - [x] Pydantic 기반 응답 데이터 검증
-  - [ ] Pydantic 기반 요청 데이터 검증
+  - [x] Pydantic 기반 요청 데이터 검증
   - [x] HTTP 상태 코드 및 예외 처리
   - [x] API 문서 확인 환경 (`/docs`)
   - [ ] API 테스트 환경 구축
