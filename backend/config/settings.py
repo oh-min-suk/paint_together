@@ -1,0 +1,10 @@
+from pathlib import Path
+from dotenv import load_dotenv
+import os
+
+#backend/.env 파일 로드
+backend_env = Path(__file__).resolve().parent.parent/".env"
+loaded_env = load_dotenv(backend_env)
+
+#로드 이후에 다음과 같이 활용 가능
+DATABASE_URL = os.getenv("DATABASE_URL")
