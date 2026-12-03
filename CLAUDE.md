@@ -50,7 +50,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(아직 테이�
 
 ### 1·2단계에 남은 항목 (3단계를 계속하기 전에 처리)
 
-- `config/settings.py` 완료(상대 경로는 실행 위치 기준임을 이해 확인). 남은 순서: 브랜치 전략(설명 중) → Pydantic 요청 검증 → API 테스트 환경.
+- `config/settings.py` 완료(상대 경로는 실행 위치 기준임을 이해 확인). 브랜치 전략은 GitHub Flow(`feature/*` → PR → `main`)로 정했습니다. 남은 순서: Pydantic 요청 검증 → API 테스트 환경.
 
 ### 다음 세션
 

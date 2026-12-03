@@ -49,7 +49,7 @@
   - [x] 프로젝트 디렉터리 구조 설계
   - [x] FastAPI 개발 환경 구축
   - [x] 환경변수 및 설정 파일 관리
-  - [ ] 브랜치 전략 수립
+  - [x] 브랜치 전략 수립 (GitHub Flow: `main` + `feature/*`, Pull Request로 병합)
 
 - **2. FastAPI 및 REST API 구축**
   - [x] FastAPI 서버 초기 설정 및 실행
