@@ -55,7 +55,7 @@
   - [x] FastAPI 서버 초기 설정 및 실행
   - [x] API 라우터 및 엔드포인트 설계 (연습용 API)
   - [x] Pydantic 기반 응답 데이터 검증
-  - [ ] Pydantic 기반 요청 데이터 검증
+  - [x] Pydantic 기반 요청 데이터 검증
   - [x] HTTP 상태 코드 및 예외 처리
   - [x] API 문서 확인 환경 (`/docs`)
   - [ ] API 테스트 환경 구축

@@ -1,6 +1,5 @@
 from fastapi import FastAPI
-from api.stocks import router
-
+from api.projects import router as project_router
 
 app = FastAPI()
 
@@ -8,4 +7,4 @@ app = FastAPI()
 def hello():
     return {"message": "hello"}
 
-app.include_router(router)
+app.include_router(project_router)
