@@ -32,32 +32,28 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(아직 테이�
 
 - 최상위 `frontend/`, `backend/`, `requirements.txt`. 가상환경 `.venv/`는 커밋하지 않습니다.
 - `backend/`의 모든 Python 폴더에 `__init__.py`.
-  - 그대로 사용: `api`, `schemas`, `db`, `config`.
-  - 현재: `api`, `schemas`, `db`, `config`. 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
+  - 현재: `api`, `schemas`, `db`(아직 비어 있음), `config`(`settings.py`: `.env`에서 `DATABASE_URL` 로드), `tests`(`test_projects.py`, 3개). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
   - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
 - 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/images.py`(`GET /stocks/{ticker}`, 임시 `DB` 딕셔너리, 없으면 404 + `detail`), `schemas/image.py`(`StockResponse`), `api/projects.py`(`POST /projects`, 201), `schemas/project.py`(`ProjectCreate`).
   - `images.py`·`image.py`는 이름만 바꾼 주식 연습 코드입니다. 3단계 CRUD에서 같은 패턴으로 픽셀아트 프로젝트 API로 바꿉니다.
-- Git: 브랜치 `main`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋은 사용자가 직접 합니다.
+- Git: 브랜치 `main`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## 진행 기록
 
-- 2단계에서 이해 확인: REST, 상태 코드(4xx/5xx), 경로·쿼리 매개변수, 타입 검증(422), `raise`/`return`, `response_model`, `sys.path`, `HTTPException`의 `detail`, `APIRouter`. 공통 에러 형태는 지금 불필요해 건너뛰었습니다.
-- 3단계 완료분: DB 개념(복합키 이해 확인), PostgreSQL 설치, DB 생성, `backend/.env`·`.env.example`(`DATABASE_URL`)과 gitignore 확인, `api.py`의 안 쓰는 import 제거.
-- 폴더 이름 변경으로 깨진 가상환경을 `.venv/`로 재생성했고 `.gitignore`도 수정했습니다. 절대 경로가 스크립트에 박히는 원인을 이해 확인했습니다.
-- 사용자는 SQLD 보유라 DB 기초 설명은 짧게 합니다.
-
-### 1·2단계 마무리 항목
-
-- `config/settings.py` 완료(상대 경로는 실행 위치 기준임을 이해 확인). 브랜치 전략은 GitHub Flow(`feature/*` → PR → `main`)로 정했습니다. Pydantic 요청 검증 완료(`POST /projects`, 데코레이터와 함수 매개변수의 차이 이해 확인). PR #1 병합까지 실습 완료. API 테스트 환경(`pytest`, `httpx2`, `backend/tests/`)도 완료했습니다. 1·2단계 백엔드 항목은 끝났고 다음은 3단계 DB입니다.
+- 1·2단계 백엔드 항목 완료(2026-12-04). 3단계는 DB 생성과 `config/settings.py`까지 했습니다.
+- 이해 확인 완료: REST, 상태 코드(4xx/5xx), 경로·쿼리 매개변수, 타입 검증(422), `raise`/`return`, `response_model`, `sys.path`, `HTTPException`의 `detail`, `APIRouter`, DB 복합키.
+- 이해 확인 완료(2026-12-04): 가상환경의 절대 경로, `.env`를 `config`에서 읽는 이유, 상대 경로는 실행 위치 기준, 브랜치의 역할, 데코레이터의 `status_code`와 함수 매개변수의 차이, 테스트가 실수를 잡는 방식.
+- 브랜치 전략: GitHub Flow(`feature/*` → PR → `main`). PR #1(요청 검증), #2(테스트 환경) 병합 완료.
+- 공통 에러 형태는 지금 불필요해 건너뛰었습니다. 사용자는 SQLD 보유라 DB 기초 설명은 짧게 합니다.
 
 ### 다음 세션
 
-- SQLAlchemy 개념(Engine, Session, Model)은 설명했습니다. `.env`를 `config`에서 읽는 이유도 이해 확인했습니다.
-- `sqlalchemy`, `psycopg[binary]`, `python-dotenv` 설치와 `requirements.txt` 갱신 완료. `config/settings.py`는 사용자가 직접 작성했습니다.
-- 이후 순서: `db`에서 Engine·Session → 사용자·프로젝트·픽셀 테이블 설계와 Model → CRUD로 임시 `DB` 딕셔너리 교체 → Alembic.
-- 시작할 때 `git status`로 `readme.md`, `CLAUDE.md`, `api.py`, `.env.example` 커밋 여부를 확인합니다.
+- 시작: `git status`로 브랜치 확인(`feature/database`를 아직 안 만들었으면 `git switch -c feature/database`). `CLAUDE.md` 수정은 미커밋 상태입니다.
+- PostgreSQL 켜기: `brew services run postgresql@17`.
+- 할 일: `db/`에 Engine·Session 작성(개념은 설명함, 코드는 사용자가 작성). `psycopg[binary]`, `sqlalchemy`는 설치 완료.
+- 이후 순서: 사용자·프로젝트·픽셀 테이블 설계와 Model → CRUD로 주식 연습 코드 교체 → Alembic.
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 
