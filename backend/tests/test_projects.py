@@ -12,8 +12,11 @@ def test_create_project_success():
     correct_content = {"title":"cat", "width":32, "height":32}
     correct = client.post("/projects",
                           json = correct_content)
+
+    answer = correct.json()
     assert correct.status_code == 201
-    assert correct_content == correct.json()
+    assert ("cat", 32, 32) == (answer["title"], answer["width"], answer["height"])
+    assert isinstance(answer["art_id"], int) and answer["art_id"] > 0
     
 
 def test_create_project_negative_width():
