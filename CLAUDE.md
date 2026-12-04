@@ -45,7 +45,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 |---|---|
 | `PARTICIPANTS` | `USER_ID` VARCHAR PK, `HASH_PW` VARCHAR NOT NULL, `NICKNAME` VARCHAR NULL |
 | `PARTICIPANTS_ART` | `(USER_ID, ART_ID)` 복합 PK, 각각 FK |
-| `ARTS` | `ART_ID` INT PK, `COMPLETE` BOOL NOT NULL 기본 FALSE, `LAST_EDIT` DATETIME NULL, `SIZE_X`·`SIZE_Y` INT NOT NULL |
+| `ARTS` | `ART_ID` INT PK, `TITLE` VARCHAR(50) NOT NULL, `COMPLETE` BOOL NOT NULL 기본 FALSE, `LAST_EDIT` DATETIME NULL, `SIZE_X`·`SIZE_Y` INT NOT NULL |
 | `ART_CONTENT` | `(ART_ID, X, Y)` 복합 PK, `ART_ID` FK, `COLOR_NUM` INT NOT NULL FK→`COLOR`, `CUR_COLOR_CODE` INT NULL |
 | `COLOR` | `COLOR_NUM` INT PK, `COLOR_CODE` INT NOT NULL UNIQUE |
 
@@ -76,7 +76,10 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 ### 다음 세션
 
 - 시작: `git status`로 브랜치·미커밋 변경 확인, PostgreSQL 켜기.
-- 할 일: Alembic 커밋 확인 → CRUD로 주식 연습 코드 교체(코드는 사용자가 작성).
+- 현재 위치: 마지막 커밋 `alembic 설정 완료`(`3117f59`, `feature/database`). 이 기록 이후의 `CLAUDE.md` 변경은 미커밋입니다. 원격 추적 브랜치는 아직 없습니다.
+- 할 일: CRUD로 `POST /projects`가 DB에 저장하게 만들기. `Depends`와 요청별 Session 개념부터 설명하고, 코드는 사용자가 작성합니다.
+- 결정(2026-12-05): `ARTS`에 `title` 컬럼을 추가합니다(Model 수정 → 새 마이그레이션 → CRUD). 요청의 `width`·`height`는 저장할 때 `size_x`·`size_y`에 연결합니다.
+- 3단계 완료 후: `readme.md` 체크리스트 갱신, PR 생성.
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 

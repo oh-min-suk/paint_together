@@ -1,5 +1,5 @@
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import ForeignKey, true, false
+from sqlalchemy import ForeignKey, String, true, false
 from typing import Optional
 from datetime import datetime
 
@@ -17,6 +17,7 @@ class Arts(Base):
     __tablename__ = 'ARTS'
     
     art_id: Mapped[int] = mapped_column(primary_key = True)
+    title: Mapped[str] = mapped_column(String(50), nullable = False, server_default = "no title")
     complete: Mapped[bool] = mapped_column(nullable = False, server_default = false())
     last_edit: Mapped[Optional[datetime]] = mapped_column(nullable = True)
     size_x: Mapped[int] = mapped_column(nullable = False)

@@ -7,3 +7,10 @@ engine = create_engine(DATABASE_URL)
 
 #sessionmaker를 사용해 세션 팩토리 생성
 SessionLocal = sessionmaker(bind=engine)
+
+def get_db():
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
