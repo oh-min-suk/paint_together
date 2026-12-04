@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-이 파일은 웬만하면 100줄을 넘기지 않게 짧게 유지합니다.
+이 파일은 웬만하면 200줄을 넘기지 않게 짧게 유지합니다.
 
 ## 프로젝트 개요
 
@@ -22,23 +22,39 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-3단계(PostgreSQL + SQLAlchemy) 진행 중. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
+3단계(PostgreSQL + SQLAlchemy) 진행 중: DB 연결 확인과 ERD 설계 완료, Model 5개 작성, Alembic 첫 마이그레이션(`c4671f7302a4`) 적용 완료. CRUD가 남았습니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
-DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(아직 테이블 없음). 배터리 때문에 `brew services start` 대신 필요할 때만 `run` / `stop`을 씁니다.
+DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개). `alembic` 명령은 `backend/`에서 실행하며, DB 주소는 `migrations/env.py`가 `.env`에서 읽어 덮어씁니다. 배터리 때문에 `brew services start` 대신 필요할 때만 `run` / `stop`을 씁니다.
 
 ## 구조
 
 - 최상위 `frontend/`, `backend/`, `requirements.txt`. 가상환경 `.venv/`는 커밋하지 않습니다.
 - `backend/`의 모든 Python 폴더에 `__init__.py`.
-  - 현재: `api`, `schemas`, `db`(아직 비어 있음), `config`(`settings.py`: `.env`에서 `DATABASE_URL` 로드), `tests`(`test_projects.py`, 3개). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
+  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`), `config`(`settings.py`: `.env`에서 `DATABASE_URL` 로드), `tests`(`test_projects.py`, 3개). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
   - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
-- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/images.py`(`GET /stocks/{ticker}`, 임시 `DB` 딕셔너리, 없으면 404 + `detail`), `schemas/image.py`(`StockResponse`), `api/projects.py`(`POST /projects`, 201), `schemas/project.py`(`ProjectCreate`).
-  - `images.py`·`image.py`는 이름만 바꾼 주식 연습 코드입니다. 3단계 CRUD에서 같은 패턴으로 픽셀아트 프로젝트 API로 바꿉니다.
-- Git: 브랜치 `main`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects`, 201), `schemas/project.py`(`ProjectCreate`).
+- Git: 작업 브랜치 `feature/database`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
+
+## ERD (확정, `PALETTE`는 삭제)
+
+| 테이블 | 컬럼 |
+|---|---|
+| `PARTICIPANTS` | `USER_ID` VARCHAR PK, `HASH_PW` VARCHAR NOT NULL, `NICKNAME` VARCHAR NULL |
+| `PARTICIPANTS_ART` | `(USER_ID, ART_ID)` 복합 PK, 각각 FK |
+| `ARTS` | `ART_ID` INT PK, `COMPLETE` BOOL NOT NULL 기본 FALSE, `LAST_EDIT` DATETIME NULL, `SIZE_X`·`SIZE_Y` INT NOT NULL |
+| `ART_CONTENT` | `(ART_ID, X, Y)` 복합 PK, `ART_ID` FK, `COLOR_NUM` INT NOT NULL FK→`COLOR`, `CUR_COLOR_CODE` INT NULL |
+| `COLOR` | `COLOR_NUM` INT PK, `COLOR_CODE` INT NOT NULL UNIQUE |
+
+- 테이블 이름은 DB에서도 대문자, 컬럼 이름은 소문자로 선언합니다. `ART`는 `ARTS`로 바꿨습니다.
+- `PARTICIPANTS_ART`의 두 FK는 `ON DELETE CASCADE`입니다.
+- `COLOR`는 모든 그림이 공유하는 전역 색상표입니다(처음에 채워 두는 데이터라는 전제). 변환 시 가장 가까운 색으로 맞춥니다.
+- `CUR_COLOR_CODE`는 실제 색 값(NULL=미색칠). 커스텀 색은 접속 중에만 쓰고 DB에 저장하지 않습니다.
+- 그림에서 쓰는 색 목록은 `ART_CONTENT`의 `COLOR_NUM`을 중복 제거해 `COLOR`와 조인합니다.
+- 채팅은 저장하지 않고 실시간 전달만 합니다. `readme.md` 3단계 체크리스트는 아직 갱신 전입니다.
 
 ## 진행 기록
 
@@ -48,17 +64,25 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(아직 테이�
 - 브랜치 전략: GitHub Flow(`feature/*` → PR → `main`). PR #1(요청 검증), #2(테스트 환경) 병합 완료.
 - 공통 에러 형태는 지금 불필요해 건너뛰었습니다. 사용자는 SQLD 보유라 DB 기초 설명은 짧게 합니다.
 
+- `db/session.py` 작성·연결 확인 완료, 커밋 `session 생성`(2026-12-04). 이해 확인: Session 공유 시 rollback 문제, 칸당 1행 방식의 장점.
+- ERD 확정(2026-12-04). 아래 "ERD" 절 참고.
+
+- `db/models.py`: `Base`, `Color`, `Arts`, `Participants`, `ParticipantsArt`, `ArtContent` 작성 완료(Model 5개). Alembic 적용 완료. 이해 확인: `Base` 공유, `server_default`, 복합 PK, FK 제약, DB 주소를 `.env`에 두는 이유, `alembic_version`의 역할.
+
+### 나중에 할 일
+
+- 5단계: 탈퇴·나가기로 참여자가 0명이 된 그림은 애플리케이션 로직에서 같은 트랜잭션으로 삭제합니다. `ART_CONTENT.art_id` FK에는 `ON DELETE CASCADE`를 넣습니다.
+
 ### 다음 세션
 
-- 시작: `git status`로 브랜치 확인(`feature/database`를 아직 안 만들었으면 `git switch -c feature/database`). `CLAUDE.md` 수정은 미커밋 상태입니다.
-- PostgreSQL 켜기: `brew services run postgresql@17`.
-- 할 일: `db/`에 Engine·Session 작성(개념은 설명함, 코드는 사용자가 작성). `psycopg[binary]`, `sqlalchemy`는 설치 완료.
-- 이후 순서: 사용자·프로젝트·픽셀 테이블 설계와 Model → CRUD로 주식 연습 코드 교체 → Alembic.
+- 시작: `git status`로 브랜치·미커밋 변경 확인, PostgreSQL 켜기.
+- 할 일: Alembic 커밋 확인 → CRUD로 주식 연습 코드 교체(코드는 사용자가 작성).
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 
 개발자는 컴퓨터공학과 2학년이고 웹 개발 경험 없이 연습용으로 만들고 있습니다.
 - 사용자가 요청하지 않은 코드는 임의로 작성하지 않습니다.
+- 한 번 다룬 코드·명령어는 보여주지 않고 말로만 시킵니다.
 - 이름 변경 같은 환경 설정은 사용자가 직접 합니다. 방법을 안내하고, 대신 할 때는 먼저 묻습니다.
 - 새로운 기술이나 개념을 쓰기 전에 개념과 사용 이유를 먼저 설명합니다.
 - 문제가 생기면 정답 대신 원인을 추론할 힌트를 먼저 줍니다.
