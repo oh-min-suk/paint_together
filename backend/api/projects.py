@@ -11,16 +11,17 @@ router = APIRouter()
 def post_result(project:ProjectCreate, 
                 session:Session = Depends(get_db)):
     
-    arts = Arts(title = project.title, size_x = project.width, 
-                size_y = project.height)
+    arts = Arts(title = project.title, width = project.width, 
+                height = project.height)
     session.add(arts)
     session.commit()
     session.refresh(arts)
     
     return {"art_id": arts.art_id, "title": arts.title,
-            "width": arts.size_x, "height": arts.size_y}
+            "width": arts.width, "height": arts.height,
+            "complete": arts.complete, "last_edit": arts.last_edit}
 
-@router.get("/projects/{art_id}")
+@router.get("/projects/{art_id}", response_model = ArtResponse)
 def get_metadata(art_id: int,session:Session = Depends(get_db)):
     metadata = session.get(Arts, art_id)
     #조회 실패
@@ -28,6 +29,6 @@ def get_metadata(art_id: int,session:Session = Depends(get_db)):
         raise HTTPException(status_code = 404, detail = f"art_id = {art_id} 인 작품이 없습니다.")
     #조회 성공
     return {"art_id": metadata.art_id, "title": metadata.title,
-        "size_x": metadata.size_x, "size_y": metadata.size_y,
-        "complete" : metadata.complete}
+        "width": metadata.width, "height": metadata.height,
+        "complete" : metadata.complete, "last_edit": metadata.last_edit}
         

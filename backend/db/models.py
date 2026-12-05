@@ -20,8 +20,8 @@ class Arts(Base):
     title: Mapped[str] = mapped_column(String(50), nullable = False, server_default = "no title")
     complete: Mapped[bool] = mapped_column(nullable = False, server_default = false())
     last_edit: Mapped[Optional[datetime]] = mapped_column(nullable = True)
-    size_x: Mapped[int] = mapped_column(nullable = False)
-    size_y: Mapped[int] = mapped_column(nullable = False)
+    width: Mapped[int] = mapped_column(nullable = False)
+    height: Mapped[int] = mapped_column(nullable = False)
     
 class Participants(Base):
     __tablename__ = 'PARTICIPANTS'

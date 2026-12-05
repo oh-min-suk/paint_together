@@ -67,8 +67,8 @@ def test_get_art_id_success():
     result = result.json()
     assert result["art_id"] == art_id
     assert len(result["title"]) > 0 
-    assert result["size_x"] > 0
-    assert result["size_y"] > 0
+    assert result["width"] > 0
+    assert result["height"] > 0
     assert result["complete"] == False
 
 def test_get_art_id_fail():
