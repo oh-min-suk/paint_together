@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends
-from schemas.project import ProjectCreate, ArtResponse
+from schemas.project import ProjectCreate, ArtResponse, ArtPatch
 from db.session import get_db
 from sqlalchemy.orm import Session
 from db.models import Arts
@@ -31,4 +31,22 @@ def get_metadata(art_id: int,session:Session = Depends(get_db)):
     return {"art_id": metadata.art_id, "title": metadata.title,
         "width": metadata.width, "height": metadata.height,
         "complete" : metadata.complete, "last_edit": metadata.last_edit}
-        
+
+@router.patch("/projects/{art_id}", response_model = ArtResponse)
+def update_metadata(art_id: int, change: ArtPatch, session:Session = Depends(get_db)):
+    metadata = session.get(Arts, art_id)
+    #조회 실패
+    if(metadata is None):
+        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} 인 작품이 없습니다.")
+    #조회 성공
+    #수정 사항 추출
+    request = change.model_dump(exclude_unset=True)
+    for feature, value in request.items():
+        setattr(metadata, feature, value)
+
+    session.commit()
+    session.refresh(metadata)
+    
+    return {"art_id": metadata.art_id, "title": metadata.title,
+        "width": metadata.width, "height": metadata.height,
+        "complete" : metadata.complete, "last_edit": metadata.last_edit}

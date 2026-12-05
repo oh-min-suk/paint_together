@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-3단계(PostgreSQL + SQLAlchemy) 진행 중: DB 연결 확인과 ERD 설계 완료, Model 5개 작성, Alembic 마이그레이션 2개 적용(head `3ea04d95f1a5`: `ARTS.title`). CRUD는 생성(`POST /projects`)까지 됐고 조회·수정·삭제가 남았습니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
+3단계(PostgreSQL + SQLAlchemy) 진행 중: DB 연결 확인과 ERD 설계 완료, Model 5개 작성, Alembic 마이그레이션은 하나로 새로 만들어 적용(head `ae4d03b638ae`). CRUD는 생성(`POST /projects`)·조회(`GET /projects/{art_id}`) 완료, 수정(`PATCH`)도 테스트까지 완료, 삭제가 남았습니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -32,10 +32,10 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 - 최상위 `frontend/`, `backend/`, `requirements.txt`. 가상환경 `.venv/`는 커밋하지 않습니다.
 - `backend/`의 모든 Python 폴더에 `__init__.py`.
-  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_projects.py`: 테스트 3개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
+  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_projects.py`: 테스트 7개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록, fixture `set_test_db`가 테스트마다 `create_all`/`drop_all`). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
   - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
-- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects`, 201, `Arts` 저장), `schemas/project.py`(`ProjectCreate`, `ArtResponse`).
+- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects` 201, `GET`·`PATCH /projects/{art_id}` 없으면 404), `schemas/project.py`(`ProjectCreate`, 응답 공용 `ArtResponse`, 수정 요청 `ArtPatch`).
 - Git: 작업 브랜치 `feature/database`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
@@ -45,7 +45,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 |---|---|
 | `PARTICIPANTS` | `USER_ID` VARCHAR PK, `HASH_PW` VARCHAR NOT NULL, `NICKNAME` VARCHAR NULL |
 | `PARTICIPANTS_ART` | `(USER_ID, ART_ID)` 복합 PK, 각각 FK |
-| `ARTS` | `ART_ID` INT PK, `TITLE` VARCHAR(50) NOT NULL, `COMPLETE` BOOL NOT NULL 기본 FALSE, `LAST_EDIT` DATETIME NULL, `SIZE_X`·`SIZE_Y` INT NOT NULL |
+| `ARTS` | `ART_ID` INT PK, `TITLE` VARCHAR(50) NOT NULL, `COMPLETE` BOOL NOT NULL 기본 FALSE, `LAST_EDIT` DATETIME NULL, `WIDTH`·`HEIGHT` INT NOT NULL |
 | `ART_CONTENT` | `(ART_ID, X, Y)` 복합 PK, `ART_ID` FK, `COLOR_NUM` INT NOT NULL FK→`COLOR`, `CUR_COLOR_CODE` INT NULL |
 | `COLOR` | `COLOR_NUM` INT PK, `COLOR_CODE` INT NOT NULL UNIQUE |
 
@@ -77,13 +77,18 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 - 테스트 DB 분리(2026-12-05): `get_db`를 테스트에서만 교체, `create_all`로 테이블 생성. 이해 확인: 테스트용 engine이 필요한 이유, 등록 코드를 `api.py`에 두면 실제 서버도 테스트 DB를 쓰는 점, import되지 않는 파일은 실행되지 않음, `drop_all`로 정리.
 
+- 조회 API 완료(2026-12-05): 커밋 `get 구현`(`6a484fd`). 이해 확인: fixture 기본 scope, `drop_all`은 테이블 자체를 삭제, 실패 경로를 테스트해야 하는 이유, `create_all`을 쓰는 테스트는 마이그레이션 오류를 못 잡는 점.
+- `size_x`/`size_y`를 모델·DB·응답 모두 `width`/`height`로 통일(2026-12-05). 배포 후라면 마이그레이션을 지우지 않고 추가해야 한다고 설명했습니다.
+
+- 수정 API 작성(2026-12-05): `title`·`complete`만 변경하는 `PATCH`. `last_edit`은 작품(색칠)을 수정한 시각이라 여기서는 갱신하지 않기로 결정. 이해 확인: PUT/PATCH 선택, `exclude_unset` 없이 저장하면 `title`이 `None`이 되는 문제. 요청 스키마와 `response_model`의 역할 구분은 어려워해 답을 알려줬습니다.
+
+- 수정 API 테스트 완료(2026-12-05): 전체 7개 통과. 수정 후 재조회한 결과를 기대값 dict 전체와 비교합니다. 이해 확인: 응답만 보지 않고 다시 조회하는 이유(commit 누락).
+
 ### 다음 세션
 
 - 시작: `git status`로 브랜치·미커밋 변경 확인, PostgreSQL 켜기.
-- 현재 위치: 마지막 커밋 `DB 저장 추가`(`f626147`, `feature/database`). 테스트 DB 분리 작업과 `CLAUDE.md`는 미커밋입니다. 원격 `feature/database`는 `228b803`에 머물러 있고 업스트림 설정이 없습니다.
-- 할 일: `test_projects.py`에 pytest fixture(`autouse=True`, `yield` 앞 `create_all`, 뒤 `drop_all`, `bind`는 테스트 engine) 작성. 개념과 문법은 설명했습니다. 바깥쪽 `create_all`이 아직 남아 있습니다. 확인 질문 "테스트 3개를 돌리면 `create_all`은 몇 번 실행되나"에 답을 기다리는 중입니다.
-- 테스트 DB의 `ARTS`에는 `cat` 행 2개가 남아 있고, 개발 DB `ARTS`에는 연습용 행 5개가 있습니다.
-- 그다음: 커밋, 남은 CRUD(조회·수정·삭제).
+- 현재 위치: `feature/database`. 수정 API와 테스트는 커밋 예정(사용자가 직접).
+- 할 일: 삭제 API.
 - 3단계 완료 후: `readme.md` 체크리스트 갱신, PR 생성.
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)

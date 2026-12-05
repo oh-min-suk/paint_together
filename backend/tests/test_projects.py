@@ -1,5 +1,5 @@
 from fastapi.testclient import TestClient
-from main import app
+from api.api import app
 from db.session import get_db
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -87,3 +87,54 @@ def test_get_art_id_fail():
     result = client.get(f"/projects/{art_id}")
     assert result.status_code == 404
     assert result.json()["detail"] == f"art_id = {art_id} 인 작품이 없습니다."
+    
+def test_patch_art_success():
+    #수정할 데이터 생성
+    content = {"title":"cat", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    art_id = data["art_id"]
+    
+    #수정 요청
+    fix_complete = {"complete": True}
+    fix_title = {"title": "title2"}
+    fix_all = {"title": "title3", "complete": False}
+    
+    #complete 수정
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_complete)
+    saved_result = client.get(f"/projects/{art_id}").json()
+    data["complete"] = True
+    assert patch_result.status_code == 200
+    assert saved_result == data
+    
+    #title 수정
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_title)
+    saved_result = client.get(f"/projects/{art_id}").json()
+    data["title"] = "title2"
+    assert patch_result.status_code == 200
+    assert saved_result == data
+    
+    #전부 수정
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_all)
+    saved_result = client.get(f"/projects/{art_id}").json()
+    data["complete"] = False
+    data["title"] = "title3"
+    assert patch_result.status_code == 200
+    assert saved_result == data
+
+def test_patch_art_fail():
+    #수정할 데이터 생성
+    content = {"title":"cat", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    art_id = data["art_id"]
+    
+    #잘못된 id로 조회하는 경우
+    fix_request = {}
+    fixed_data = client.patch(f"/projects/{art_id + 100}", json = fix_request)
+    assert fixed_data.status_code == 404
+    
+    #수정 요청이 없는 경우
+    fixed_data = client.patch(f"/projects/{art_id}", json = fix_request)
+    saved_result = client.get(f"/projects/{art_id}").json()
+    assert fixed_data.status_code == 200
+    assert saved_result == data
+    
