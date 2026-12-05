@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from api.projects import router as project_router
+from api.image import router as image_router
 
 app = FastAPI()
 
@@ -9,3 +10,4 @@ def hello():
     return {"message": "hello"}
 
 app.include_router(project_router)
+app.include_router(image_router)

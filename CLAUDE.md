@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-3단계(PostgreSQL + SQLAlchemy) 진행 중: DB 연결 확인과 ERD 설계 완료, Model 5개 작성, Alembic 마이그레이션은 하나로 새로 만들어 적용(head `ae4d03b638ae`). CRUD는 생성(`POST /projects`)·조회(`GET /projects/{art_id}`) 완료, 수정(`PATCH`)·삭제(`DELETE`, 204)까지 테스트 완료했습니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
+3단계(PostgreSQL + SQLAlchemy) 완료, PR #3 병합(`6aca247`, 2026-12-05). 작품 메타데이터(`ARTS`) CRUD(`POST` 201, `GET`, `PATCH`, `DELETE` 204)와 테스트 9개, Model 5개, 마이그레이션(head `ae4d03b638ae`)이 있습니다. 다음은 4단계(이미지 변환)입니다. `readme.md` 3단계 체크리스트는 아직 갱신 전입니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -36,7 +36,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
   - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
 - 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects` 201, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `schemas/project.py`(`ProjectCreate`, 응답 공용 `ArtResponse`, 수정 요청 `ArtPatch`).
-- Git: 작업 브랜치 `feature/database`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- Git: 현재 `main`(4단계용 `feature/*` 브랜치는 아직 없음), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## ERD (확정, `PALETTE`는 삭제)
@@ -54,7 +54,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - `COLOR`는 모든 그림이 공유하는 전역 색상표입니다(처음에 채워 두는 데이터라는 전제). 변환 시 가장 가까운 색으로 맞춥니다.
 - `CUR_COLOR_CODE`는 실제 색 값(NULL=미색칠). 커스텀 색은 접속 중에만 쓰고 DB에 저장하지 않습니다.
 - 그림에서 쓰는 색 목록은 `ART_CONTENT`의 `COLOR_NUM`을 중복 제거해 `COLOR`와 조인합니다.
-- 채팅은 저장하지 않고 실시간 전달만 합니다. `readme.md` 3단계 체크리스트는 아직 갱신 전입니다.
+- 채팅은 저장하지 않고 실시간 전달만 합니다.
 
 ## 진행 기록
 
@@ -86,11 +86,22 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 - 삭제 API와 테스트 완료(2026-12-05): 전체 9개 통과. 이해 확인: 204 선택 이유, 삭제 예약 객체가 `get`으로 반환되는 이유(identity map은 알려 줌), 작품 2개로 테스트하는 이유. 조건 없는 `except`는 원인을 가리므로 제거했습니다.
 
+### 4단계에서 다룰 개념 (2026-12-05 소개, 이해 확인 전)
+
+1. 파일 업로드: `multipart/form-data`, `UploadFile` (`python-multipart` 필요)
+2. 업로드 검증: 크기·형식 제한, 확장자·`Content-Type`을 믿지 않고 내용 확인
+3. 이미지 표현과 Pillow: 픽셀, RGB/RGBA, 투명도, EXIF 회전
+4. 크기 조정: 비율, 리샘플링 방식, `width`/`height` 8~128
+5. 대표 색 추출(색 양자화)과 전역 `COLOR` 중 가장 가까운 색 매칭
+6. `COLOR` 초기 데이터, `ART_CONTENT` 다량 저장과 트랜잭션
+7. 번호 표시 이미지 생성, 순수 계산 모듈 분리와 테스트
+
+미결정: 원본 이미지 저장 여부·방식, 전역 색상표 구성, 번호 표시를 서버·프론트 중 어디서 그릴지.
+
 ### 다음 세션
 
 - 시작: `git status`로 브랜치·미커밋 변경 확인, PostgreSQL 켜기.
-- 현재 위치: `feature/database`. 삭제 API는 커밋 예정(사용자가 직접).
-- 할 일: `readme.md` 3단계 체크리스트 갱신 → PR 생성·병합 → 4단계(이미지 변환).
+- 할 일: 4단계용 브랜치 생성(`CLAUDE.md` 미커밋 변경 포함), `readme.md` 3단계 체크리스트 갱신 → 업로드 API부터 시작.
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 

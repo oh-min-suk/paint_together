@@ -4,6 +4,7 @@ from db.session import get_db
 from sqlalchemy.orm import Session
 from db.models import Arts
 
+#Arts와 연결된 API router
 router = APIRouter()
 
 #새 작품 메타데이터 생성
