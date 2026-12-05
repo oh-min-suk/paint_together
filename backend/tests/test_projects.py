@@ -54,3 +54,36 @@ def test_create_project_negative_width():
     wrong = client.post("/projects",
                         json = wrong_content)
     assert wrong.status_code == 422
+
+def test_get_art_id_success():
+    content = {"title":"cat", "width":32, "height":32}
+    response = client.post("/projects",
+                          json = content)
+
+    art_id = response.json()["art_id"]
+    result = client.get(f"/projects/{art_id}")
+    assert result.status_code == 200
+    
+    result = result.json()
+    assert result["art_id"] == art_id
+    assert len(result["title"]) > 0 
+    assert result["size_x"] > 0
+    assert result["size_y"] > 0
+    assert result["complete"] == False
+
+def test_get_art_id_fail():
+    #빈 DB에서 조회
+    art_id = 100
+    result = client.get(f"/projects/{art_id}")
+    assert result.status_code == 404
+    assert result.json()["detail"] == f"art_id = {art_id} 인 작품이 없습니다."
+    
+    #행 있는 DB에서 조회
+    content = {"title":"cat", "width":32, "height":32}
+    response = client.post("/projects",
+                          json = content)
+
+    art_id = response.json()["art_id"] + 100
+    result = client.get(f"/projects/{art_id}")
+    assert result.status_code == 404
+    assert result.json()["detail"] == f"art_id = {art_id} 인 작품이 없습니다."
