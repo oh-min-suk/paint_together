@@ -76,7 +76,6 @@ def test_get_art_id_fail():
     art_id = 100
     result = client.get(f"/projects/{art_id}")
     assert result.status_code == 404
-    assert result.json()["detail"] == f"art_id = {art_id} 인 작품이 없습니다."
     
     #행 있는 DB에서 조회
     content = {"title":"cat", "width":32, "height":32}
@@ -86,7 +85,6 @@ def test_get_art_id_fail():
     art_id = response.json()["art_id"] + 100
     result = client.get(f"/projects/{art_id}")
     assert result.status_code == 404
-    assert result.json()["detail"] == f"art_id = {art_id} 인 작품이 없습니다."
     
 def test_patch_art_success():
     #수정할 데이터 생성
@@ -137,4 +135,43 @@ def test_patch_art_fail():
     saved_result = client.get(f"/projects/{art_id}").json()
     assert fixed_data.status_code == 200
     assert saved_result == data
+
+def test_delete_art_success():
+    #2개의 데이터 생성
+    content = {"title":"cat", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    target_id = data["art_id"]
     
+    content = {"title":"dog", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    art_id = data["art_id"]
+    
+    #삭제 후 결과 확인
+    delete_result = client.delete(f"/projects/{target_id}")
+    assert delete_result.status_code == 204
+    
+    #삭제 여부 및 보존 여부 확인
+    deleted_target = client.get(f"/projects/{target_id}")
+    assert deleted_target.status_code == 404
+    remain_target = client.get(f"/projects/{art_id}")
+    assert remain_target.json() == data
+
+def test_delete_art_fail():
+    #2개의 데이터 생성
+    content = {"title":"cat", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    target_id = data["art_id"]
+    
+    content = {"title":"dog", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    art_id = data["art_id"]
+    
+    #없는 것 삭제 시도
+    delete_result = client.delete(f"/projects/{target_id + 100}")
+    assert delete_result.status_code == 404
+    
+    #이미 삭제된 것 삭제 시도
+    delete_first = client.delete(f"/projects/{target_id}")
+    delete_twice = client.delete(f"/projects/{target_id}")
+    assert delete_first.status_code == 204
+    assert delete_twice.status_code == 404

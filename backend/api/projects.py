@@ -26,7 +26,7 @@ def get_metadata(art_id: int,session:Session = Depends(get_db)):
     metadata = session.get(Arts, art_id)
     #조회 실패
     if(metadata is None):
-        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} 인 작품이 없습니다.")
+        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
     #조회 성공
     return {"art_id": metadata.art_id, "title": metadata.title,
         "width": metadata.width, "height": metadata.height,
@@ -37,7 +37,7 @@ def update_metadata(art_id: int, change: ArtPatch, session:Session = Depends(get
     metadata = session.get(Arts, art_id)
     #조회 실패
     if(metadata is None):
-        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} 인 작품이 없습니다.")
+        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
     #조회 성공
     #수정 사항 추출
     request = change.model_dump(exclude_unset=True)
@@ -50,3 +50,14 @@ def update_metadata(art_id: int, change: ArtPatch, session:Session = Depends(get
     return {"art_id": metadata.art_id, "title": metadata.title,
         "width": metadata.width, "height": metadata.height,
         "complete" : metadata.complete, "last_edit": metadata.last_edit}
+
+@router.delete("/projects/{art_id}", status_code = 204)
+def delete_art(art_id:int, session:Session = Depends(get_db)):
+    target = session.get(Arts, art_id)
+    #조회 실패
+    if target is None:
+        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
+    #조회 성공 시 삭제
+    session.delete(target)
+    session.commit()
+    
