@@ -1,7 +1,37 @@
 from fastapi.testclient import TestClient
 from main import app
+from db.session import get_db
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from config.settings import TEST_DATABASE_URL
+from db.models import Base
+import pytest
 
+#테스트 db 연결 세션 생성
+def get_test_db():
+    session = SessionLocal_test()
+    try:
+        yield session
+    finally:
+        session.close()
+
+#test database와 연결
+engine_test = create_engine(TEST_DATABASE_URL)
+SessionLocal_test = sessionmaker(bind=engine_test)
+app.dependency_overrides[get_db] = get_test_db
+
+#API 연결, DB 생성
 client = TestClient(app)
+
+#DB 초기화용 fixture생성
+@pytest.fixture(autouse = True)
+def set_test_db():
+    Base.metadata.create_all(bind = engine_test)
+    
+    yield 
+    
+    Base.metadata.drop_all(bind = engine_test)
+    
 
 def test_hello():
     response = client.get("/")

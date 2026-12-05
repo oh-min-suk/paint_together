@@ -22,20 +22,20 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-3단계(PostgreSQL + SQLAlchemy) 진행 중: DB 연결 확인과 ERD 설계 완료, Model 5개 작성, Alembic 첫 마이그레이션(`c4671f7302a4`) 적용 완료. CRUD가 남았습니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
+3단계(PostgreSQL + SQLAlchemy) 진행 중: DB 연결 확인과 ERD 설계 완료, Model 5개 작성, Alembic 마이그레이션 2개 적용(head `3ea04d95f1a5`: `ARTS.title`). CRUD는 생성(`POST /projects`)까지 됐고 조회·수정·삭제가 남았습니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
-DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개). `alembic` 명령은 `backend/`에서 실행하며, DB 주소는 `migrations/env.py`가 `.env`에서 읽어 덮어씁니다. 배터리 때문에 `brew services start` 대신 필요할 때만 `run` / `stop`을 씁니다.
+DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개), 테스트용 `paint_together_test`(`.env`의 `TEST_DATABASE_URL`). `alembic` 명령은 `backend/`에서 실행하며, DB 주소는 `migrations/env.py`가 `.env`에서 읽어 덮어씁니다. 배터리 때문에 `brew services start` 대신 필요할 때만 `run` / `stop`을 씁니다.
 
 ## 구조
 
 - 최상위 `frontend/`, `backend/`, `requirements.txt`. 가상환경 `.venv/`는 커밋하지 않습니다.
 - `backend/`의 모든 Python 폴더에 `__init__.py`.
-  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`), `config`(`settings.py`: `.env`에서 `DATABASE_URL` 로드), `tests`(`test_projects.py`, 3개). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
+  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_projects.py`: 테스트 3개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
   - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
-- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects`, 201), `schemas/project.py`(`ProjectCreate`).
+- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects`, 201, `Arts` 저장), `schemas/project.py`(`ProjectCreate`, `ArtResponse`).
 - Git: 작업 브랜치 `feature/database`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
@@ -73,12 +73,17 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 - 5단계: 탈퇴·나가기로 참여자가 0명이 된 그림은 애플리케이션 로직에서 같은 트랜잭션으로 삭제합니다. `ART_CONTENT.art_id` FK에는 `ON DELETE CASCADE`를 넣습니다.
 
+- `POST /projects` DB 저장과 응답(`ArtResponse`, `art_id` 포함) 완료, 테스트 수정(2026-12-05). 이해 확인: `Depends`에 함수 자체를 넘기는 이유, `try`/`finally`로 Session 닫기, `down_revision`, DB가 채우는 컬럼, 응답 변경 시 테스트가 실패하는 이유.
+
+- 테스트 DB 분리(2026-12-05): `get_db`를 테스트에서만 교체, `create_all`로 테이블 생성. 이해 확인: 테스트용 engine이 필요한 이유, 등록 코드를 `api.py`에 두면 실제 서버도 테스트 DB를 쓰는 점, import되지 않는 파일은 실행되지 않음, `drop_all`로 정리.
+
 ### 다음 세션
 
 - 시작: `git status`로 브랜치·미커밋 변경 확인, PostgreSQL 켜기.
-- 현재 위치: 마지막 커밋 `alembic 설정 완료`(`3117f59`, `feature/database`). 이 기록 이후의 `CLAUDE.md` 변경은 미커밋입니다. 원격 추적 브랜치는 아직 없습니다.
-- 할 일: CRUD로 `POST /projects`가 DB에 저장하게 만들기. `Depends`와 요청별 Session 개념부터 설명하고, 코드는 사용자가 작성합니다.
-- 결정(2026-12-05): `ARTS`에 `title` 컬럼을 추가합니다(Model 수정 → 새 마이그레이션 → CRUD). 요청의 `width`·`height`는 저장할 때 `size_x`·`size_y`에 연결합니다.
+- 현재 위치: 마지막 커밋 `DB 저장 추가`(`f626147`, `feature/database`). 테스트 DB 분리 작업과 `CLAUDE.md`는 미커밋입니다. 원격 `feature/database`는 `228b803`에 머물러 있고 업스트림 설정이 없습니다.
+- 할 일: `test_projects.py`에 pytest fixture(`autouse=True`, `yield` 앞 `create_all`, 뒤 `drop_all`, `bind`는 테스트 engine) 작성. 개념과 문법은 설명했습니다. 바깥쪽 `create_all`이 아직 남아 있습니다. 확인 질문 "테스트 3개를 돌리면 `create_all`은 몇 번 실행되나"에 답을 기다리는 중입니다.
+- 테스트 DB의 `ARTS`에는 `cat` 행 2개가 남아 있고, 개발 DB `ARTS`에는 연습용 행 5개가 있습니다.
+- 그다음: 커밋, 남은 CRUD(조회·수정·삭제).
 - 3단계 완료 후: `readme.md` 체크리스트 갱신, PR 생성.
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
