@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-이 파일은 웬만하면 100줄을 넘기지 않게 짧게 유지합니다.
+이 파일은 웬만하면 200줄을 넘기지 않게 짧게 유지합니다.
 
 ## 프로젝트 개요
 
@@ -22,47 +22,81 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-3단계(PostgreSQL + SQLAlchemy) 진행 중. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
+3단계(PostgreSQL + SQLAlchemy) 진행 중: DB 연결 확인과 ERD 설계 완료, Model 5개 작성, Alembic 마이그레이션은 하나로 새로 만들어 적용(head `ae4d03b638ae`). CRUD는 생성(`POST /projects`)·조회(`GET /projects/{art_id}`) 완료, 수정(`PATCH`)·삭제(`DELETE`, 204)까지 테스트 완료했습니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
-DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(아직 테이블 없음). 배터리 때문에 `brew services start` 대신 필요할 때만 `run` / `stop`을 씁니다.
+DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개), 테스트용 `paint_together_test`(`.env`의 `TEST_DATABASE_URL`). `alembic` 명령은 `backend/`에서 실행하며, DB 주소는 `migrations/env.py`가 `.env`에서 읽어 덮어씁니다. 배터리 때문에 `brew services start` 대신 필요할 때만 `run` / `stop`을 씁니다.
 
 ## 구조
 
 - 최상위 `frontend/`, `backend/`, `requirements.txt`. 가상환경 `.venv/`는 커밋하지 않습니다.
 - `backend/`의 모든 Python 폴더에 `__init__.py`.
-  - 그대로 사용: `api`, `schemas`, `db`, `config`.
-  - 현재: `api`, `schemas`, `db`, `config`. 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
+  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_projects.py`: 테스트 9개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록, fixture `set_test_db`가 테스트마다 `create_all`/`drop_all`). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
   - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
-- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/images.py`(`GET /stocks/{ticker}`, 임시 `DB` 딕셔너리, 없으면 404 + `detail`), `schemas/image.py`(`StockResponse`), `api/projects.py`(`POST /projects`, 201), `schemas/project.py`(`ProjectCreate`).
-  - `images.py`·`image.py`는 이름만 바꾼 주식 연습 코드입니다. 3단계 CRUD에서 같은 패턴으로 픽셀아트 프로젝트 API로 바꿉니다.
-- Git: 브랜치 `main`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋은 사용자가 직접 합니다.
+- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects` 201, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `schemas/project.py`(`ProjectCreate`, 응답 공용 `ArtResponse`, 수정 요청 `ArtPatch`).
+- Git: 작업 브랜치 `feature/database`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
+
+## ERD (확정, `PALETTE`는 삭제)
+
+| 테이블 | 컬럼 |
+|---|---|
+| `PARTICIPANTS` | `USER_ID` VARCHAR PK, `HASH_PW` VARCHAR NOT NULL, `NICKNAME` VARCHAR NULL |
+| `PARTICIPANTS_ART` | `(USER_ID, ART_ID)` 복합 PK, 각각 FK |
+| `ARTS` | `ART_ID` INT PK, `TITLE` VARCHAR(50) NOT NULL, `COMPLETE` BOOL NOT NULL 기본 FALSE, `LAST_EDIT` DATETIME NULL, `WIDTH`·`HEIGHT` INT NOT NULL |
+| `ART_CONTENT` | `(ART_ID, X, Y)` 복합 PK, `ART_ID` FK, `COLOR_NUM` INT NOT NULL FK→`COLOR`, `CUR_COLOR_CODE` INT NULL |
+| `COLOR` | `COLOR_NUM` INT PK, `COLOR_CODE` INT NOT NULL UNIQUE |
+
+- 테이블 이름은 DB에서도 대문자, 컬럼 이름은 소문자로 선언합니다. `ART`는 `ARTS`로 바꿨습니다.
+- `PARTICIPANTS_ART`의 두 FK는 `ON DELETE CASCADE`입니다.
+- `COLOR`는 모든 그림이 공유하는 전역 색상표입니다(처음에 채워 두는 데이터라는 전제). 변환 시 가장 가까운 색으로 맞춥니다.
+- `CUR_COLOR_CODE`는 실제 색 값(NULL=미색칠). 커스텀 색은 접속 중에만 쓰고 DB에 저장하지 않습니다.
+- 그림에서 쓰는 색 목록은 `ART_CONTENT`의 `COLOR_NUM`을 중복 제거해 `COLOR`와 조인합니다.
+- 채팅은 저장하지 않고 실시간 전달만 합니다. `readme.md` 3단계 체크리스트는 아직 갱신 전입니다.
 
 ## 진행 기록
 
-- 2단계에서 이해 확인: REST, 상태 코드(4xx/5xx), 경로·쿼리 매개변수, 타입 검증(422), `raise`/`return`, `response_model`, `sys.path`, `HTTPException`의 `detail`, `APIRouter`. 공통 에러 형태는 지금 불필요해 건너뛰었습니다.
-- 3단계 완료분: DB 개념(복합키 이해 확인), PostgreSQL 설치, DB 생성, `backend/.env`·`.env.example`(`DATABASE_URL`)과 gitignore 확인, `api.py`의 안 쓰는 import 제거.
-- 폴더 이름 변경으로 깨진 가상환경을 `.venv/`로 재생성했고 `.gitignore`도 수정했습니다. 절대 경로가 스크립트에 박히는 원인을 이해 확인했습니다.
-- 사용자는 SQLD 보유라 DB 기초 설명은 짧게 합니다.
+- 1·2단계 백엔드 항목 완료(2026-12-04). 3단계는 DB 생성과 `config/settings.py`까지 했습니다.
+- 이해 확인 완료: REST, 상태 코드(4xx/5xx), 경로·쿼리 매개변수, 타입 검증(422), `raise`/`return`, `response_model`, `sys.path`, `HTTPException`의 `detail`, `APIRouter`, DB 복합키.
+- 이해 확인 완료(2026-12-04): 가상환경의 절대 경로, `.env`를 `config`에서 읽는 이유, 상대 경로는 실행 위치 기준, 브랜치의 역할, 데코레이터의 `status_code`와 함수 매개변수의 차이, 테스트가 실수를 잡는 방식.
+- 브랜치 전략: GitHub Flow(`feature/*` → PR → `main`). PR #1(요청 검증), #2(테스트 환경) 병합 완료.
+- 공통 에러 형태는 지금 불필요해 건너뛰었습니다. 사용자는 SQLD 보유라 DB 기초 설명은 짧게 합니다.
 
-### 1·2단계 마무리 항목
+- `db/session.py` 작성·연결 확인 완료, 커밋 `session 생성`(2026-12-04). 이해 확인: Session 공유 시 rollback 문제, 칸당 1행 방식의 장점.
+- ERD 확정(2026-12-04). 아래 "ERD" 절 참고.
 
-- `config/settings.py` 완료(상대 경로는 실행 위치 기준임을 이해 확인). 브랜치 전략은 GitHub Flow(`feature/*` → PR → `main`)로 정했습니다. Pydantic 요청 검증 완료(`POST /projects`, 데코레이터와 함수 매개변수의 차이 이해 확인). PR #1 병합까지 실습 완료. API 테스트 환경(`pytest`, `httpx2`, `backend/tests/`)도 완료했습니다. 1·2단계 백엔드 항목은 끝났고 다음은 3단계 DB입니다.
+- `db/models.py`: `Base`, `Color`, `Arts`, `Participants`, `ParticipantsArt`, `ArtContent` 작성 완료(Model 5개). Alembic 적용 완료. 이해 확인: `Base` 공유, `server_default`, 복합 PK, FK 제약, DB 주소를 `.env`에 두는 이유, `alembic_version`의 역할.
+
+### 나중에 할 일
+
+- 5단계: 탈퇴·나가기로 참여자가 0명이 된 그림은 애플리케이션 로직에서 같은 트랜잭션으로 삭제합니다. (`ART_CONTENT.art_id` FK의 `ON DELETE CASCADE`는 적용 완료.)
+
+- `POST /projects` DB 저장과 응답(`ArtResponse`, `art_id` 포함) 완료, 테스트 수정(2026-12-05). 이해 확인: `Depends`에 함수 자체를 넘기는 이유, `try`/`finally`로 Session 닫기, `down_revision`, DB가 채우는 컬럼, 응답 변경 시 테스트가 실패하는 이유.
+
+- 테스트 DB 분리(2026-12-05): `get_db`를 테스트에서만 교체, `create_all`로 테이블 생성. 이해 확인: 테스트용 engine이 필요한 이유, 등록 코드를 `api.py`에 두면 실제 서버도 테스트 DB를 쓰는 점, import되지 않는 파일은 실행되지 않음, `drop_all`로 정리.
+
+- 조회 API 완료(2026-12-05): 커밋 `get 구현`(`6a484fd`). 이해 확인: fixture 기본 scope, `drop_all`은 테이블 자체를 삭제, 실패 경로를 테스트해야 하는 이유, `create_all`을 쓰는 테스트는 마이그레이션 오류를 못 잡는 점.
+- `size_x`/`size_y`를 모델·DB·응답 모두 `width`/`height`로 통일(2026-12-05). 배포 후라면 마이그레이션을 지우지 않고 추가해야 한다고 설명했습니다.
+
+- 수정 API 작성(2026-12-05): `title`·`complete`만 변경하는 `PATCH`. `last_edit`은 작품(색칠)을 수정한 시각이라 여기서는 갱신하지 않기로 결정. 이해 확인: PUT/PATCH 선택, `exclude_unset` 없이 저장하면 `title`이 `None`이 되는 문제. 요청 스키마와 `response_model`의 역할 구분은 어려워해 답을 알려줬습니다.
+
+- 수정 API 테스트 완료(2026-12-05): 전체 7개 통과. 수정 후 재조회한 결과를 기대값 dict 전체와 비교합니다. 이해 확인: 응답만 보지 않고 다시 조회하는 이유(commit 누락).
+
+- 삭제 API와 테스트 완료(2026-12-05): 전체 9개 통과. 이해 확인: 204 선택 이유, 삭제 예약 객체가 `get`으로 반환되는 이유(identity map은 알려 줌), 작품 2개로 테스트하는 이유. 조건 없는 `except`는 원인을 가리므로 제거했습니다.
 
 ### 다음 세션
 
-- SQLAlchemy 개념(Engine, Session, Model)은 설명했습니다. `.env`를 `config`에서 읽는 이유도 이해 확인했습니다.
-- `sqlalchemy`, `psycopg[binary]`, `python-dotenv` 설치와 `requirements.txt` 갱신 완료. `config/settings.py`는 사용자가 직접 작성했습니다.
-- 이후 순서: `db`에서 Engine·Session → 사용자·프로젝트·픽셀 테이블 설계와 Model → CRUD로 임시 `DB` 딕셔너리 교체 → Alembic.
-- 시작할 때 `git status`로 `readme.md`, `CLAUDE.md`, `api.py`, `.env.example` 커밋 여부를 확인합니다.
+- 시작: `git status`로 브랜치·미커밋 변경 확인, PostgreSQL 켜기.
+- 현재 위치: `feature/database`. 삭제 API는 커밋 예정(사용자가 직접).
+- 할 일: `readme.md` 3단계 체크리스트 갱신 → PR 생성·병합 → 4단계(이미지 변환).
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 
 개발자는 컴퓨터공학과 2학년이고 웹 개발 경험 없이 연습용으로 만들고 있습니다.
 - 사용자가 요청하지 않은 코드는 임의로 작성하지 않습니다.
+- 한 번 다룬 코드·명령어는 보여주지 않고 말로만 시킵니다.
 - 이름 변경 같은 환경 설정은 사용자가 직접 합니다. 방법을 안내하고, 대신 할 때는 먼저 묻습니다.
 - 새로운 기술이나 개념을 쓰기 전에 개념과 사용 이유를 먼저 설명합니다.
 - 문제가 생기면 정답 대신 원인을 추론할 힌트를 먼저 줍니다.

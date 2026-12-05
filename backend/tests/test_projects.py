@@ -1,7 +1,37 @@
 from fastapi.testclient import TestClient
-from main import app
+from api.api import app
+from db.session import get_db
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from config.settings import TEST_DATABASE_URL
+from db.models import Base
+import pytest
 
+#테스트 db 연결 세션 생성
+def get_test_db():
+    session = SessionLocal_test()
+    try:
+        yield session
+    finally:
+        session.close()
+
+#test database와 연결
+engine_test = create_engine(TEST_DATABASE_URL)
+SessionLocal_test = sessionmaker(bind=engine_test)
+app.dependency_overrides[get_db] = get_test_db
+
+#API 연결, DB 생성
 client = TestClient(app)
+
+#DB 초기화용 fixture생성
+@pytest.fixture(autouse = True)
+def set_test_db():
+    Base.metadata.create_all(bind = engine_test)
+    
+    yield 
+    
+    Base.metadata.drop_all(bind = engine_test)
+    
 
 def test_hello():
     response = client.get("/")
@@ -12,8 +42,11 @@ def test_create_project_success():
     correct_content = {"title":"cat", "width":32, "height":32}
     correct = client.post("/projects",
                           json = correct_content)
+
+    answer = correct.json()
     assert correct.status_code == 201
-    assert correct_content == correct.json()
+    assert ("cat", 32, 32) == (answer["title"], answer["width"], answer["height"])
+    assert isinstance(answer["art_id"], int) and answer["art_id"] > 0
     
 
 def test_create_project_negative_width():
@@ -21,3 +54,124 @@ def test_create_project_negative_width():
     wrong = client.post("/projects",
                         json = wrong_content)
     assert wrong.status_code == 422
+
+def test_get_art_id_success():
+    content = {"title":"cat", "width":32, "height":32}
+    response = client.post("/projects",
+                          json = content)
+
+    art_id = response.json()["art_id"]
+    result = client.get(f"/projects/{art_id}")
+    assert result.status_code == 200
+    
+    result = result.json()
+    assert result["art_id"] == art_id
+    assert len(result["title"]) > 0 
+    assert result["width"] > 0
+    assert result["height"] > 0
+    assert result["complete"] == False
+
+def test_get_art_id_fail():
+    #빈 DB에서 조회
+    art_id = 100
+    result = client.get(f"/projects/{art_id}")
+    assert result.status_code == 404
+    
+    #행 있는 DB에서 조회
+    content = {"title":"cat", "width":32, "height":32}
+    response = client.post("/projects",
+                          json = content)
+
+    art_id = response.json()["art_id"] + 100
+    result = client.get(f"/projects/{art_id}")
+    assert result.status_code == 404
+    
+def test_patch_art_success():
+    #수정할 데이터 생성
+    content = {"title":"cat", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    art_id = data["art_id"]
+    
+    #수정 요청
+    fix_complete = {"complete": True}
+    fix_title = {"title": "title2"}
+    fix_all = {"title": "title3", "complete": False}
+    
+    #complete 수정
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_complete)
+    saved_result = client.get(f"/projects/{art_id}").json()
+    data["complete"] = True
+    assert patch_result.status_code == 200
+    assert saved_result == data
+    
+    #title 수정
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_title)
+    saved_result = client.get(f"/projects/{art_id}").json()
+    data["title"] = "title2"
+    assert patch_result.status_code == 200
+    assert saved_result == data
+    
+    #전부 수정
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_all)
+    saved_result = client.get(f"/projects/{art_id}").json()
+    data["complete"] = False
+    data["title"] = "title3"
+    assert patch_result.status_code == 200
+    assert saved_result == data
+
+def test_patch_art_fail():
+    #수정할 데이터 생성
+    content = {"title":"cat", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    art_id = data["art_id"]
+    
+    #잘못된 id로 조회하는 경우
+    fix_request = {}
+    fixed_data = client.patch(f"/projects/{art_id + 100}", json = fix_request)
+    assert fixed_data.status_code == 404
+    
+    #수정 요청이 없는 경우
+    fixed_data = client.patch(f"/projects/{art_id}", json = fix_request)
+    saved_result = client.get(f"/projects/{art_id}").json()
+    assert fixed_data.status_code == 200
+    assert saved_result == data
+
+def test_delete_art_success():
+    #2개의 데이터 생성
+    content = {"title":"cat", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    target_id = data["art_id"]
+    
+    content = {"title":"dog", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    art_id = data["art_id"]
+    
+    #삭제 후 결과 확인
+    delete_result = client.delete(f"/projects/{target_id}")
+    assert delete_result.status_code == 204
+    
+    #삭제 여부 및 보존 여부 확인
+    deleted_target = client.get(f"/projects/{target_id}")
+    assert deleted_target.status_code == 404
+    remain_target = client.get(f"/projects/{art_id}")
+    assert remain_target.json() == data
+
+def test_delete_art_fail():
+    #2개의 데이터 생성
+    content = {"title":"cat", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    target_id = data["art_id"]
+    
+    content = {"title":"dog", "width":32, "height":32}
+    data = client.post("/projects",json = content).json()
+    art_id = data["art_id"]
+    
+    #없는 것 삭제 시도
+    delete_result = client.delete(f"/projects/{target_id + 100}")
+    assert delete_result.status_code == 404
+    
+    #이미 삭제된 것 삭제 시도
+    delete_first = client.delete(f"/projects/{target_id}")
+    delete_twice = client.delete(f"/projects/{target_id}")
+    assert delete_first.status_code == 204
+    assert delete_twice.status_code == 404
