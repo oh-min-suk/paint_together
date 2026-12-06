@@ -1,0 +1,2 @@
+class ImageAreaError(ValueError):
+    pass

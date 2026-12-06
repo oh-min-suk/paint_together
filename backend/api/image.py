@@ -3,7 +3,7 @@ from PIL import Image, UnidentifiedImageError
 
 router = APIRouter()
 
-SIZE_LIMIT = 10 * 1024 * 1024
+SIZE_LIMIT = 10 * 1024 * 1024 #MB
 WIDTH_LIMIT = 5000
 HEIGHT_LIMIT = 5000
 

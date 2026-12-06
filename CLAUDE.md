@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-3단계(PostgreSQL + SQLAlchemy) 완료, PR #3 병합(`6aca247`, 2026-12-05). 작품 메타데이터(`ARTS`) CRUD(`POST` 201, `GET`, `PATCH`, `DELETE` 204)와 테스트 9개, Model 5개, 마이그레이션(head `ae4d03b638ae`)이 있습니다. 다음은 4단계(이미지 변환)입니다. `readme.md` 3단계 체크리스트는 아직 갱신 전입니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
+3단계 완료(PR #3 병합 `6aca247`). 4단계(이미지 변환) 진행 중: 업로드 API와 형식·크기 검증까지 완료, 다음은 전처리·크기 조정입니다. 테스트는 `test_projects.py` 9개(PostgreSQL 필요)와 `test_images.py` 2개(DB 불필요)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -32,11 +32,11 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 - 최상위 `frontend/`, `backend/`, `requirements.txt`. 가상환경 `.venv/`는 커밋하지 않습니다.
 - `backend/`의 모든 Python 폴더에 `__init__.py`.
-  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_projects.py`: 테스트 9개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록, fixture `set_test_db`가 테스트마다 `create_all`/`drop_all`). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
-  - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
+  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_images.py`: `make_image`, 성공·실패 테스트; `test_projects.py`: 테스트 9개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록, fixture `set_test_db`가 테스트마다 `create_all`/`drop_all`). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
+  - 확정(2026-12-06): 이미지 변환 코드는 `image/`에 둡니다(순수 계산, `config`·`db` 모르게). 폴더와 `__init__.py`는 사용자가 직접 만듭니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
-- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects` 201, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `schemas/project.py`(`ProjectCreate`, 응답 공용 `ArtResponse`, 수정 요청 `ArtPatch`).
-- Git: 현재 `main`(4단계용 `feature/*` 브랜치는 아직 없음), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects` 201, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `api/image.py`(`POST /image`: 10MB·5000×5000 초과와 압축 폭탄 413, 이미지 아님·PNG/JPEG 외 422, 파일 1개만, 응답 `filename`·`content_type`(실제 판별 형식)·`size`, 응답 스키마 없음), `schemas/project.py`(`ProjectCreate`, `ArtResponse`, `ArtPatch`).
+- Git: 작업 브랜치 `feature/image`(마지막 커밋 `44e004c`, `main`에 미병합), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## ERD (확정, `PALETTE`는 삭제)
@@ -86,22 +86,26 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 - 삭제 API와 테스트 완료(2026-12-05): 전체 9개 통과. 이해 확인: 204 선택 이유, 삭제 예약 객체가 `get`으로 반환되는 이유(identity map은 알려 줌), 작품 2개로 테스트하는 이유. 조건 없는 `except`는 원인을 가리므로 제거했습니다.
 
-### 4단계에서 다룰 개념 (2026-12-05 소개, 이해 확인 전)
+### 4단계에서 다룰 개념
 
-1. 파일 업로드: `multipart/form-data`, `UploadFile` (`python-multipart` 필요)
-2. 업로드 검증: 크기·형식 제한, 확장자·`Content-Type`을 믿지 않고 내용 확인
-3. 이미지 표현과 Pillow: 픽셀, RGB/RGBA, 투명도, EXIF 회전
-4. 크기 조정: 비율, 리샘플링 방식, `width`/`height` 8~128
-5. 대표 색 추출(색 양자화)과 전역 `COLOR` 중 가장 가까운 색 매칭
-6. `COLOR` 초기 데이터, `ART_CONTENT` 다량 저장과 트랜잭션
-7. 번호 표시 이미지 생성, 순수 계산 모듈 분리와 테스트
+1~3 일부 완료: 업로드(`UploadFile`), 내용 기반 검증, Pillow `Image.open`(헤더만 읽음).
+남음: 투명도·EXIF 회전, 영역 선택 후 자르기, 고정 window median 줄이기, 색 양자화와 `COLOR` 최근접 색 매칭, `COLOR` 초기 데이터와 `ART_CONTENT` 다량 저장(트랜잭션), 번호 이미지 생성.
+미결정: 원본 이미지 저장 여부·방식, 전역 색상표 구성, 번호 표시를 서버·프론트 중 어디서 그릴지, 변환 코드 폴더(`image/` 제안).
 
-미결정: 원본 이미지 저장 여부·방식, 전역 색상표 구성, 번호 표시를 서버·프론트 중 어디서 그릴지.
+- 4-1~4-4 진행(2026-12-06). 이해 확인: 이름만 믿으면 안 되는 이유, `Content-Type`은 브라우저가 확장자로 정함, 422 선택 이유, 값싼 용량 검사를 먼저 하는 이유, `except`의 이름은 예외가 날 때 평가됨. `bytes`와 파일 객체의 차이, "이미지를 연다"의 의미는 설명해 줬습니다.
+- 사용자 결정: 정확히 크기 제한값인 경우의 테스트와 `detail` 메시지 확인은 생략합니다(두 422 메시지는 서로 다름).
 
 ### 다음 세션
 
-- 시작: `git status`로 브랜치·미커밋 변경 확인, PostgreSQL 켜기.
-- 할 일: 4단계용 브랜치 생성(`CLAUDE.md` 미커밋 변경 포함), `readme.md` 3단계 체크리스트 갱신 → 업로드 API부터 시작.
+- 시작: `git status`로 브랜치·미커밋 변경(`CLAUDE.md`) 확인. 전체 테스트가 필요하면 PostgreSQL 켜기.
+- 진행(2026-12-06): `image/pixel.py`에 `image_preprocessing`(EXIF 회전·흰 배경 합성·RGB)과 `crop_image`(영역 검증·자르기, `WINDOW_SIZE`=20 임시값·`PIXEL_LIMIT`=200), `image/exception.py`에 `ImageAreaError(ValueError)` 작성, 임시 이미지로 동작 확인 완료. 이해 확인: 전처리 함수가 입력 이미지를 바꾸지 않는 이유, 층별 검증 분담(형태는 schemas, 값 범위는 image), 오류 클래스 정의. 남음: `api`에서 `ImageAreaError`를 422로 변환·좌표를 form 필드로 받기(api 연결 단계), median 줄이기, Canny, 팔레트 매칭.
+- 다음에 이어서: 4단계 median 줄이기. numpy 개념(배열 모양 `(높이, 너비, 3)`, 채널별 median)은 설명 완료, 확인 질문 대기: 배수일 때 `reshape`로 블록을 나누는 방법과 배수가 아닌 끝 블록을 이어서 처리하는 방법. numpy 설치·`requirements.txt` 추가는 사용자가 직접. 그다음 Canny(OpenCV 또는 scikit-image), 팔레트 매칭, `api` 연결. `readme.md` 4단계의 전처리·크기 조정 항목은 median까지 끝나면 체크.
+- 할 일: 변환 파이프라인 구현(아래 결정 참고). 입력 최소 50px 검증은 나중으로 미룸(상태 코드는 422로 확정). window 값은 구현 후 결과를 보고 사용자가 결정(변수 한 곳에 두고, 영역 상한 = window×200).
+- 결정(2026-12-06): 변환 흐름 = 사용자가 원본 위에서 영역 선택(비율·최대 크기 고정, 프론트 미리보기) → 이미지+영역 좌표를 서버에 전송 → 서버가 좌표 재검증(범위·비율·최대 크기) → EXIF 회전·투명 처리(영역 자르기보다 먼저) → 영역 자르기 → 고정 window median 줄이기(numpy) → 줄인 이미지에 Canny(OpenCV 또는 scikit-image, requirements 추가) → 팔레트 최근접 매칭 → 영역만 `ART_CONTENT`에 저장. 서버는 중간 결과를 저장하지 않음.
+- 이전 결정 폐기: "긴 변 200칸 + 작은 이미지 확대"는 window 고정으로 대체됨(격자 크기 = 영역 크기 ÷ window). 격자 상한은 200칸 유지 예정이며 영역 최대 크기는 가로·세로 각각 window×200(격자 최대 200×200). 비율은 사용자 자유이고 스마트폰·PC 비율은 프론트가 추천하는 프리셋일 뿐이라 서버는 비율을 검증하지 않음(범위·크기 상한·최소 크기만). 비율이 배경화면 규격과 다를 때의 처리는 7단계에서 결정. 영역 크기는 사용자 지정대로 유지하고, window의 배수가 아니면 격자 칸 수는 올림이며 끝 칸은 남은 픽셀만으로 median을 구함(`reshape` 한 번으로는 못 나눔).
+- 결정(2026-12-06): 영역 검증 실패는 `image/`에서 직접 정의한 오류 클래스(`ValueError` 상속)를 던지고, `api`가 그 클래스만 잡아 422로 변환합니다(`image/`는 HTTP를 모름, 다른 `ValueError`는 500으로 드러나게 함). window 값이 정해지면 입력 최소 50px도 재검토.
+- 업로드 이미지는 가로·세로 모두 최소 50픽셀(미만이면 거부, 검증 코드는 사용자가 `image.py`에 직접 추가 예정). 윤곽 칸은 검정 고정색, 투명 픽셀은 흰색(반투명은 흰 배경 위에 합성). `COLOR` 초기 데이터에 검정·흰색을 고정 번호로 반드시 포함.
+- 칠하는 격자는 칸당 1행 유지(덩어리 저장은 동시 수정 시 갱신 손실). 원본·완성 PNG의 외부 저장소는 7단계에서 재검토. 출력 해상도(1080×1920 등)는 격자를 키워 그리며 격자 크기와 별개.
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 
