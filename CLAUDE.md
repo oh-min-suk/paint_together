@@ -18,11 +18,11 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 - Frontend: TypeScript 5.0, Next.js 14, Tailwind CSS
 - Backend: Python, FastAPI, SQLAlchemy, Alembic, Pydantic, WebSocket
 - DB/Infra: PostgreSQL, Docker / Docker Compose, AWS EC2, Nginx + HTTPS
-- Redis·Celery는 새 계획에 없습니다. 이미지 저장소 방식은 아직 미정입니다.
+- Redis는 6단계에서 최신 그림 보관용으로 씁니다(2026-12-09 결정). Celery는 계획에 없습니다. 원본·완성 PNG 저장소 방식은 아직 미정입니다.
 
 ## 현재 상태
 
-3단계 완료(PR #3 병합 `6aca247`). 4단계(이미지 변환) 진행 중: 업로드 API와 형식·크기 검증까지 완료, 다음은 전처리·크기 조정입니다. 테스트는 `test_projects.py` 9개(PostgreSQL 필요)와 `test_images.py` 2개(DB 불필요)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+3단계 완료(PR #3 병합 `6aca247`). 4단계(이미지 변환) 진행 중: 업로드 API·검증, 전처리·자르기·픽셀 변환·윤곽까지 완료, 다음은 팔레트 매칭입니다. 테스트는 `test_projects.py` 9개(PostgreSQL 필요)와 `test_images.py` 2개(DB 불필요)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -36,7 +36,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
   - 확정(2026-12-06): 이미지 변환 코드는 `image/`에 둡니다(순수 계산, `config`·`db` 모르게). 폴더와 `__init__.py`는 사용자가 직접 만듭니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
 - 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects` 201, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `api/image.py`(`POST /image`: 10MB·5000×5000 초과와 압축 폭탄 413, 이미지 아님·PNG/JPEG 외 422, 파일 1개만, 응답 `filename`·`content_type`(실제 판별 형식)·`size`, 응답 스키마 없음), `schemas/project.py`(`ProjectCreate`, `ArtResponse`, `ArtPatch`).
-- Git: 작업 브랜치 `feature/image`(마지막 커밋 `44e004c`, `main`에 미병합), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- Git: 작업 브랜치 `feature/image`(마지막 커밋 `c5ae75c`(2026-12-08), `main`에 미병합), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## ERD (확정, `PALETTE`는 삭제)
@@ -46,14 +46,16 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 | `PARTICIPANTS` | `USER_ID` VARCHAR PK, `HASH_PW` VARCHAR NOT NULL, `NICKNAME` VARCHAR NULL |
 | `PARTICIPANTS_ART` | `(USER_ID, ART_ID)` 복합 PK, 각각 FK |
 | `ARTS` | `ART_ID` INT PK, `TITLE` VARCHAR(50) NOT NULL, `COMPLETE` BOOL NOT NULL 기본 FALSE, `LAST_EDIT` DATETIME NULL, `WIDTH`·`HEIGHT` INT NOT NULL |
-| `ART_CONTENT` | `(ART_ID, X, Y)` 복합 PK, `ART_ID` FK, `COLOR_NUM` INT NOT NULL FK→`COLOR`, `CUR_COLOR_CODE` INT NULL |
+| `ART_CONTENT` | `ART_ID` INT PK·FK(`ON DELETE CASCADE`), `ANSWER` BYTEA NOT NULL, `PAINTED` BYTEA NOT NULL |
 | `COLOR` | `COLOR_NUM` INT PK, `COLOR_CODE` INT NOT NULL UNIQUE |
 
 - 테이블 이름은 DB에서도 대문자, 컬럼 이름은 소문자로 선언합니다. `ART`는 `ARTS`로 바꿨습니다.
 - `PARTICIPANTS_ART`의 두 FK는 `ON DELETE CASCADE`입니다.
 - `COLOR`는 모든 그림이 공유하는 전역 색상표입니다(처음에 채워 두는 데이터라는 전제). 변환 시 가장 가까운 색으로 맞춥니다.
-- `CUR_COLOR_CODE`는 실제 색 값(NULL=미색칠). 커스텀 색은 접속 중에만 쓰고 DB에 저장하지 않습니다.
-- 그림에서 쓰는 색 목록은 `ART_CONTENT`의 `COLOR_NUM`을 중복 제거해 `COLOR`와 조인합니다.
+- `ART_CONTENT`는 그림당 1행입니다(2026-12-09 확정, **모델·마이그레이션은 아직 칸당 1행**). `ANSWER`는 칸별 정답 색 번호, `PAINTED`는 칸별 칠한 색 번호(0=미색칠)이며 칸당 1바이트, 길이 `width×height`, `(x, y)`의 위치는 `y×width+x`입니다.
+- `COLOR_NUM`은 1~255만 씁니다. DB의 FK 검사가 없으므로 번호 검증은 서버가 합니다(필요해질 때 해결).
+- 팔레트는 `ANSWER`의 중복을 제거해 구합니다. 커스텀 색은 `COLOR` 중 팔레트에 없는 색이며 똑같이 `PAINTED`에 저장합니다.
+- 6단계: 최신 그림은 Redis에 두고(칸 위치의 바이트만 수정), 다른 사용자에게 바로 전달하며, 바뀐 그림만 약 5초(상수)마다 DB에 저장합니다. 서버는 당분간 1대입니다. 구현 순서는 **먼저 FastAPI 메모리로 동작 → 재시작하면 저장 전 칸이 사라지는 것 확인 → Redis로 교체**입니다.
 - 채팅은 저장하지 않고 실시간 전달만 합니다.
 
 ## 진행 기록
@@ -71,7 +73,9 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 ### 나중에 할 일
 
-- 5단계: 탈퇴·나가기로 참여자가 0명이 된 그림은 애플리케이션 로직에서 같은 트랜잭션으로 삭제합니다. (`ART_CONTENT.art_id` FK의 `ON DELETE CASCADE`는 적용 완료.)
+- 5단계: 탈퇴·나가기로 참여자가 0명이 된 그림은 애플리케이션 로직에서 같은 트랜잭션으로 삭제합니다. (`ART_CONTENT.art_id` FK의 `ON DELETE CASCADE`는 새 구조에서도 유지합니다.)
+- 서비스 배포(12단계)까지 마친 뒤: 픽셀아트 제작 방식을 `업로드 이미지 → 로컬 AI 모델이 생성한 픽셀아트 이미지 → OpenCV로 픽셀 형태를 맞춘(nearest neighbor 등) 이미지`로 바꿔 테스트합니다. 지금은 작업하지 않습니다.
+- 서비스 배포(12단계)까지 마친 뒤: 픽셀아트 변환에 PixelOE를 사용할지 검토합니다. 지금은 작업하지 않습니다.
 
 - `POST /projects` DB 저장과 응답(`ArtResponse`, `art_id` 포함) 완료, 테스트 수정(2026-12-05). 이해 확인: `Depends`에 함수 자체를 넘기는 이유, `try`/`finally`로 Session 닫기, `down_revision`, DB가 채우는 컬럼, 응답 변경 시 테스트가 실패하는 이유.
 
@@ -109,8 +113,10 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - 이전 결정 폐기: "긴 변 200칸 + 작은 이미지 확대"는 window 고정으로 대체됨(격자 크기 = 영역 크기 ÷ window). 격자 상한은 200칸 유지 예정이며 영역 최대 크기는 가로·세로 각각 window×200(격자 최대 200×200). 비율은 사용자 자유이고 스마트폰·PC 비율은 프론트가 추천하는 프리셋일 뿐이라 서버는 비율을 검증하지 않음(범위·크기 상한·최소 크기만). 비율이 배경화면 규격과 다를 때의 처리는 7단계에서 결정. 영역 크기는 사용자 지정대로 유지하고, window의 배수가 아니면 격자 칸 수는 올림이며 끝 칸은 남은 픽셀만으로 median을 구함(`reshape` 한 번으로는 못 나눔).
 - 결정(2026-12-06): 영역 검증 실패는 `image/`에서 직접 정의한 오류 클래스(`ValueError` 상속)를 던지고, `api`가 그 클래스만 잡아 422로 변환합니다(`image/`는 HTTP를 모름, 다른 `ValueError`는 500으로 드러나게 함). window 값이 정해지면 입력 최소 50px도 재검토.
 - 업로드 이미지는 가로·세로 모두 최소 50픽셀(미만이면 거부, 검증 코드는 사용자가 `image.py`에 직접 추가 예정). 윤곽 칸은 검정 고정색, 투명 픽셀은 흰색(반투명은 흰 배경 위에 합성). `COLOR` 초기 데이터에 검정·흰색을 고정 번호로 반드시 포함.
-- 칠하는 격자는 칸당 1행 유지(덩어리 저장은 동시 수정 시 갱신 손실). 원본·완성 PNG의 외부 저장소는 7단계에서 재검토. 출력 해상도(1080×1920 등)는 격자를 키워 그리며 격자 크기와 별개.
-- 결정(2026-12-08, 위의 윤곽·window·영역 상한 내용보다 우선): 윤곽은 **원본에서** 찾고(블러 σ=3 + Canny, R·G·B·흑백 각각) `filter_edge`로 칸별 비율을 본 뒤 `add_edge`로 검정 칠. `EDGE_LEVELS` 0~2(`None`, (80,200), (70,150)), `WINDOW_LEVELS` 0~2(10·15·20)로 확정, 더 튜닝하지 않음. 영역 상한은 window와 무관하게 1600px. `apply_edge`(격자, 원본 배열, window, 임계값)로 합치기 로직 이동·동작 확인 완료. 남음: 팔레트 매칭, `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`, 안 쓰는 상수 정리, 격자 최대 160칸과 schema 8~128 불일치.
+- (칸당 1행 유지 결정은 2026-12-09에 폐기, "ERD" 절 참고.) 원본·완성 PNG의 외부 저장소는 7단계에서 재검토. 출력 해상도(1080×1920 등)는 격자를 키워 그리며 격자 크기와 별개.
+- 결정(2026-12-08, 위의 윤곽·window·영역 상한 내용보다 우선): 윤곽은 **원본에서** 찾고(블러 σ=3 + Canny, R·G·B·흑백 각각) `filter_edge`로 칸별 비율을 본 뒤 `add_edge`로 검정 칠. `EDGE_LEVELS` 0~3(`None`, (100,200), (70,150), (70,90)), `WINDOW_LEVELS` 0~2(10·15·20)로 최종 확정, 더 변경·튜닝하지 않음. 영역 상한은 window와 무관하게 1600px. `apply_edge`(격자, 원본 배열, window, 임계값)로 합치기 로직 이동·동작 확인 완료. 남음: 팔레트 매칭, `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`, 안 쓰는 상수 정리, 격자 최대 160칸과 schema 8~128 불일치.
+- 2026-12-08 종료. 다음 시작: `COLOR` 색 개수 결정(32색 추천, 답변 대기) → 팔레트 매칭 → `api` 연결.
+- 2026-12-09: DB 구조 변경 확정(코드 변경 없음). 다음 시작: `ArtContent` 모델 수정 → 마이그레이션 추가(사용자가 직접 작성) → 위의 색 개수 결정부터 이어서.
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 
