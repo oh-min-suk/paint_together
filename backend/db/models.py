@@ -1,5 +1,5 @@
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import ForeignKey, String, true, false
+from sqlalchemy import ForeignKey, String, true, false, LargeBinary
 from typing import Optional
 from datetime import datetime
 
@@ -40,7 +40,5 @@ class ArtContent(Base):
     __tablename__ = "ART_CONTENT"
     
     art_id: Mapped[int] = mapped_column(ForeignKey("ARTS.art_id", ondelete="CASCADE"), primary_key = True)
-    x: Mapped[int] = mapped_column(primary_key = True)
-    y: Mapped[int] = mapped_column(primary_key = True)
-    color_num: Mapped[int] = mapped_column(ForeignKey("COLOR.color_num"), nullable = False)
-    cur_color_code: Mapped[Optional[int]] = mapped_column(nullable = True)
+    answer: Mapped[bytes] = mapped_column(nullable = False)
+    painted: Mapped[bytes] = mapped_column(nullable = False)
