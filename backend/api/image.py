@@ -5,6 +5,8 @@ from db.session import get_db
 from sqlalchemy.orm import Session
 from image.convert import make_preview
 from image.exception import ImageAreaError
+from io import BytesIO
+import base64
 
 router = APIRouter()
 
@@ -13,7 +15,7 @@ WIDTH_LIMIT = 5000
 HEIGHT_LIMIT = 5000
 
 @router.post("/image")
-def get_file(file:UploadFile = File(),left:int = Form(), 
+def send_preview(file:UploadFile = File(),left:int = Form(), 
              upper:int = Form(), right:int = Form(), lower:int = Form(),
             session:Session = Depends(get_db)):
     #용량 큰 경우 제한
@@ -34,7 +36,8 @@ def get_file(file:UploadFile = File(),left:int = Form(),
     if(img.format not in ("PNG", "JPEG")):
         raise HTTPException(status_code = 422, detail = "PNG or JPEG only")
 
-    #COLOR TABLE 읽어오기
+    
+    #preview 이미지 생성
     base_color = get_base_color(session)
     area = (left, upper, right, lower)
     try:
@@ -42,13 +45,17 @@ def get_file(file:UploadFile = File(),left:int = Form(),
     except ImageAreaError:
         raise HTTPException(status_code = 422, detail = "change the area")
     
-    cnt = 0
-    for key, value in previews.items():
-        cnt += len(value)
+    #이미지 문자열로 변환
+    preview_list = []
+    for win, imgs in previews.items():
+        for edge, preview in imgs.items():
+            #문자열 변환
+            buffer = BytesIO()
+            preview.save(buffer,format="PNG")
+            png_bytes = buffer.getvalue()
+            encoded = base64.b64encode(png_bytes)
+            img_string = encoded.decode("utf-8")
+            preview_list.append({"window_level":win, "edge_level":edge, "image":img_string})
     
-    return {"filename": file.filename,
-            "content_type": img.format,
-            "size": file.size,
-            "color num": len(base_color),
-            "preview num": cnt}
+    return {"previews": preview_list}
     

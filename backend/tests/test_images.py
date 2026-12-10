@@ -1,3 +1,4 @@
+import base64
 import pytest
 from fastapi.testclient import TestClient
 from api.api import app
@@ -8,6 +9,10 @@ from db.color_seed import seed_colors
 import numpy as np
 
 client = TestClient(app)
+
+#400x300 영역의 window 단계별 미리보기 크기 (칸 수는 올림, 크기는 칸 수 x 칸 크기)
+#0: 10px -> 40x30칸, 1: 15px -> 27x20칸, 2: 20px -> 20x15칸
+PREVIEW_SIZES = {0: (400, 300), 1: (405, 300), 2: (400, 300)}
 
 def make_image(size:int, width:int, height:int, format:str, color:str = "RGB") -> BytesIO:
     img = Image.new(color, (width, height))
@@ -32,6 +37,31 @@ def test_get_img_success(monkeypatch):
     
     assert png_result.status_code == 200
     assert jpeg_result.status_code == 200
+    assert len(png_result.json()["previews"]) == 12
+    assert len(jpeg_result.json()["previews"]) == 12
+
+    #미리보기는 칠하는 화면과 같도록 자르지 않음
+    #base64 하나에는 PNG가 하나만 있어야 함 (버퍼를 재사용하면 여러 개가 이어 붙음)
+    for preview in png_result.json()["previews"]:
+        raw = base64.b64decode(preview["image"])
+        assert raw.count(b"IEND") == 1
+        assert Image.open(BytesIO(raw)).size == PREVIEW_SIZES[preview["window_level"]]
+
+def test_get_img_partial_area(monkeypatch):
+    monkeypatch.setattr("api.image.get_base_color", lambda session: seed_colors)
+
+    #흰 이미지의 가운데 일부를 영역으로 선택
+    buffer = BytesIO()
+    Image.new("RGB", (800, 600), "white").save(buffer, format = "PNG")
+    result = client.post("/image", files = {"file":("png_file", buffer.getvalue(), "PNG")},
+                         data={"left": 100,"upper": 50,"right": 500,"lower": 350})
+
+    assert result.status_code == 200
+    for preview in result.json()["previews"]:
+        decoded = Image.open(BytesIO(base64.b64decode(preview["image"])))
+        assert decoded.size == PREVIEW_SIZES[preview["window_level"]]
+        #흰 영역만 변환했으므로 전부 흰색이어야 함
+        assert decoded.getextrema() == ((255, 255), (255, 255), (255, 255))
 
 def test_get_img_area_fail(monkeypatch):
     monkeypatch.setattr("api.image.get_base_color", lambda session: seed_colors)
