@@ -2,11 +2,11 @@ import numpy as np
 from PIL import Image
 from typing import Dict, Tuple
 from image.pixel import (
-    image_preprocessing, crop_image, generate_pixel, apply_edge,
+    image_preprocessing, crop_image, generate_pixel, apply_edge, restore_size,
     EDGE_LEVELS, WINDOW_LEVELS,
 )
-from image.exception import PaletteError
-from image.quantize_color import quantize_img
+from image.exception import PaletteError, LevelError
+from image.quantize_color import quantize_img, restore_color
 
 #기본 이미지를 픽셀아트로 변환
 def convert_to_pixel(base_img:Image.Image, base_color:Dict[int,int],
@@ -33,4 +33,16 @@ def convert_to_pixel(base_img:Image.Image, base_color:Dict[int,int],
     grid = quantize_img(base_pixel, base_color)
     
     return grid
-        
+
+def make_preview(base_img:Image.Image, base_color:Dict[int,int],
+                 area:Tuple[int, int, int, int])->Dict[int,Dict[int,Image.Image]]:
+    result = {}
+    for window_level in WINDOW_LEVELS.keys():
+        tmp = {}
+        for edge_level in EDGE_LEVELS.keys():
+            grid = convert_to_pixel(base_img, base_color, area, window_level, edge_level)
+            colored_pixel = restore_color(grid, base_color)
+            expanded_pixel = restore_size(colored_pixel, WINDOW_LEVELS[window_level])
+            tmp[edge_level] = expanded_pixel
+        result[window_level] = tmp
+    return result
