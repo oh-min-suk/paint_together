@@ -18,11 +18,11 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 - Frontend: TypeScript 5.0, Next.js 14, Tailwind CSS
 - Backend: Python, FastAPI, SQLAlchemy, Alembic, Pydantic, WebSocket
 - DB/Infra: PostgreSQL, Docker / Docker Compose, AWS EC2, Nginx + HTTPS
-- Redis·Celery는 새 계획에 없습니다. 이미지 저장소 방식은 아직 미정입니다.
+- Redis는 6단계에서 최신 그림 보관용으로 씁니다(2026-12-09 결정). Celery는 계획에 없습니다. 원본·완성 PNG 저장소 방식은 아직 미정입니다.
 
 ## 현재 상태
 
-3단계(PostgreSQL + SQLAlchemy) 진행 중: DB 연결 확인과 ERD 설계 완료, Model 5개 작성, Alembic 마이그레이션은 하나로 새로 만들어 적용(head `ae4d03b638ae`). CRUD는 생성(`POST /projects`)·조회(`GET /projects/{art_id}`) 완료, 수정(`PATCH`)·삭제(`DELETE`, 204)까지 테스트 완료했습니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다. 테스트는 `backend/`에서 `python -m pytest`로 실행합니다.
+3단계 완료(PR #3 병합 `6aca247`). 4단계(이미지 변환) 완료(2026-12-11, `feature/image`, ④는 미커밋·`main`에 미병합). 다음은 5단계입니다(아래 "다음 세션"). 테스트는 `test_projects.py` 9개(PostgreSQL 필요)와 `test_images.py` 10개(DB 불필요), 전체 19개 통과(2026-12-11)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -32,11 +32,11 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 - 최상위 `frontend/`, `backend/`, `requirements.txt`. 가상환경 `.venv/`는 커밋하지 않습니다.
 - `backend/`의 모든 Python 폴더에 `__init__.py`.
-  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_projects.py`: 테스트 9개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록, fixture `set_test_db`가 테스트마다 `create_all`/`drop_all`). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
-  - 제안(미확정): 이미지 변환 코드는 `image/`를 새로 만들어 둡니다.
+  - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_images.py`: `make_image`, 성공·실패 테스트; `test_projects.py`: 테스트 9개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록, fixture `set_test_db`가 테스트마다 `create_all`/`drop_all`). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
+  - 확정(2026-12-06): 이미지 변환 코드는 `image/`에 둡니다(순수 계산, `config`·`db` 모르게). 폴더와 `__init__.py`는 사용자가 직접 만듭니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
-- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects` 201, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `schemas/project.py`(`ProjectCreate`, 응답 공용 `ArtResponse`, 수정 요청 `ArtPatch`).
-- Git: 작업 브랜치 `feature/database`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/upload.py`(`check_file`: 10MB·5000×5000 초과와 압축 폭탄 413, 이미지 아님·PNG/JPEG 외 422), `api/previews.py`(`POST /image`: 파일+좌표 4개, 12장 미리보기를 base64로 응답), `api/projects.py`(`POST /projects` 201: 파일+form(`title`, 좌표 4개, `window_level`, `edge_level`) → 변환 → `ARTS`·`ART_CONTENT` 한 트랜잭션 저장, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `image/`(`pixel.py`, `quantize_color.py`, `convert.py`, `exception.py`), `db/`(`color_util.py`, `color_seed.py`), `schemas/project.py`(`ProjectCreate`: form 모델, 좌표 0~5000, `ArtResponse`, `ArtPatch`).
+- Git: 작업 브랜치 `feature/image`(마지막 커밋 `97989ee`(2026-12-11), `main`에 미병합), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## ERD (확정, `PALETTE`는 삭제)
@@ -46,15 +46,17 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 | `PARTICIPANTS` | `USER_ID` VARCHAR PK, `HASH_PW` VARCHAR NOT NULL, `NICKNAME` VARCHAR NULL |
 | `PARTICIPANTS_ART` | `(USER_ID, ART_ID)` 복합 PK, 각각 FK |
 | `ARTS` | `ART_ID` INT PK, `TITLE` VARCHAR(50) NOT NULL, `COMPLETE` BOOL NOT NULL 기본 FALSE, `LAST_EDIT` DATETIME NULL, `WIDTH`·`HEIGHT` INT NOT NULL |
-| `ART_CONTENT` | `(ART_ID, X, Y)` 복합 PK, `ART_ID` FK, `COLOR_NUM` INT NOT NULL FK→`COLOR`, `CUR_COLOR_CODE` INT NULL |
+| `ART_CONTENT` | `ART_ID` INT PK·FK(`ON DELETE CASCADE`), `ANSWER` BYTEA NOT NULL, `PAINTED` BYTEA NOT NULL |
 | `COLOR` | `COLOR_NUM` INT PK, `COLOR_CODE` INT NOT NULL UNIQUE |
 
 - 테이블 이름은 DB에서도 대문자, 컬럼 이름은 소문자로 선언합니다. `ART`는 `ARTS`로 바꿨습니다.
 - `PARTICIPANTS_ART`의 두 FK는 `ON DELETE CASCADE`입니다.
 - `COLOR`는 모든 그림이 공유하는 전역 색상표입니다(처음에 채워 두는 데이터라는 전제). 변환 시 가장 가까운 색으로 맞춥니다.
-- `CUR_COLOR_CODE`는 실제 색 값(NULL=미색칠). 커스텀 색은 접속 중에만 쓰고 DB에 저장하지 않습니다.
-- 그림에서 쓰는 색 목록은 `ART_CONTENT`의 `COLOR_NUM`을 중복 제거해 `COLOR`와 조인합니다.
-- 채팅은 저장하지 않고 실시간 전달만 합니다. `readme.md` 3단계 체크리스트는 아직 갱신 전입니다.
+- `ART_CONTENT`는 그림당 1행입니다(2026-12-09 확정, 모델·마이그레이션 반영 완료. `PAINTED`는 그림 생성 시 서버가 `width×height`개의 0 바이트열로 만들어 `ANSWER`와 함께 저장하며 DB 기본값은 없음). `ANSWER`는 칸별 정답 색 번호, `PAINTED`는 칸별 칠한 색 번호(0=미색칠)이며 칸당 1바이트, 길이 `width×height`, `(x, y)`의 위치는 `y×width+x`입니다.
+- `COLOR_NUM`은 1~255만 씁니다. DB의 FK 검사가 없으므로 번호 검증은 서버가 합니다(필요해질 때 해결).
+- 팔레트는 `ANSWER`의 중복을 제거해 구합니다. 커스텀 색은 `COLOR` 중 팔레트에 없는 색이며 똑같이 `PAINTED`에 저장합니다.
+- 6단계: 최신 그림은 Redis에 두고(칸 위치의 바이트만 수정), 다른 사용자에게 바로 전달하며, 바뀐 그림만 약 5초(상수)마다 DB에 저장합니다. 서버는 당분간 1대입니다. 구현 순서는 **먼저 FastAPI 메모리로 동작 → 재시작하면 저장 전 칸이 사라지는 것 확인 → Redis로 교체**입니다.
+- 채팅은 저장하지 않고 실시간 전달만 합니다.
 
 ## 진행 기록
 
@@ -71,7 +73,10 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 ### 나중에 할 일
 
-- 5단계: 탈퇴·나가기로 참여자가 0명이 된 그림은 애플리케이션 로직에서 같은 트랜잭션으로 삭제합니다. (`ART_CONTENT.art_id` FK의 `ON DELETE CASCADE`는 적용 완료.)
+- 5단계: 탈퇴·나가기로 참여자가 0명이 된 그림은 애플리케이션 로직에서 같은 트랜잭션으로 삭제합니다. (`ART_CONTENT.art_id` FK의 `ON DELETE CASCADE`는 새 구조에서도 유지합니다.)
+- 서비스 배포(12단계)까지 마친 뒤: 픽셀아트 제작 방식을 `업로드 이미지 → 로컬 AI 모델이 생성한 픽셀아트 이미지 → OpenCV로 픽셀 형태를 맞춘(nearest neighbor 등) 이미지`로 바꿔 테스트합니다. 지금은 작업하지 않습니다.
+- 서비스 배포(12단계)까지 마친 뒤: 픽셀아트 변환에 PixelOE를 사용할지 검토합니다. 지금은 작업하지 않습니다.
+- 서비스 배포(12단계)까지 마친 뒤: 팔레트 선정 알고리즘(2026-12-10 방식 확정, 아래 "팔레트 선정 계획" 참고). 지금은 작업하지 않습니다. 서버와 분리된 오프라인 스크립트로 하며 색을 늘릴 때는 새 번호를 뒤에 추가만 하고 줄이거나 재정렬하지 않습니다(배포 후. `ANSWER`의 번호가 깨짐). 배포 전인 지금은 `COLOR`를 비우고 다시 시드해도 됩니다.
 
 - `POST /projects` DB 저장과 응답(`ArtResponse`, `art_id` 포함) 완료, 테스트 수정(2026-12-05). 이해 확인: `Depends`에 함수 자체를 넘기는 이유, `try`/`finally`로 Session 닫기, `down_revision`, DB가 채우는 컬럼, 응답 변경 시 테스트가 실패하는 이유.
 
@@ -86,11 +91,33 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 - 삭제 API와 테스트 완료(2026-12-05): 전체 9개 통과. 이해 확인: 204 선택 이유, 삭제 예약 객체가 `get`으로 반환되는 이유(identity map은 알려 줌), 작품 2개로 테스트하는 이유. 조건 없는 `except`는 원인을 가리므로 제거했습니다.
 
-### 다음 세션
+### 4단계 결정 사항 (유효한 것만)
 
-- 시작: `git status`로 브랜치·미커밋 변경 확인, PostgreSQL 켜기.
-- 현재 위치: `feature/database`. 삭제 API는 커밋 예정(사용자가 직접).
-- 할 일: `readme.md` 3단계 체크리스트 갱신 → PR 생성·병합 → 4단계(이미지 변환).
+- 흐름: 프론트가 원본 위에서 영역 선택(비율 자유) → **미리보기**(자르지 않음): 이미지+좌표 4개 → 서버가 window 3 × 윤곽 4 = 12장을 **한 번에** 응답(2026-12-10), 아무것도 저장 안 함 → **확정**: 프론트가 보관한 원본+같은 좌표+단계 번호 2개+제목 → 서버가 다시 변환해 저장(클라이언트 격자는 믿지 않음).
+- 변환: EXIF 회전·투명은 흰색 → 영역 자르기 → window median(numpy) → 윤곽 칸 검정(원본에서 블러 σ=3 + Canny, R·G·B·흑백) → Lab 최근접 팔레트 매칭.
+- `WINDOW_LEVELS` 0~2(10·15·20), `EDGE_LEVELS` 0~3 최종 확정, 튜닝하지 않음. 영역 상한 1600px, 업로드 상한 5000px·10MB. 업로드 최소 50px 검증은 미구현(422로 확정).
+- 오류: `ImageAreaError`·`LevelError`는 422, `PaletteError`(서버 설정 문제)는 500. `image/`는 HTTP·DB를 모릅니다.
+- `COLOR_CODE`는 정수 `0xRRGGBB`, 88색 시드(`python -m db.color_seed`, 1=검정, 2=흰색). 개발 DB 88행 확인(2026-12-10).
+- 미결정: 원본 이미지 저장 여부(7단계 재검토). 번호 표시는 **프론트에서 그림**(2026-12-11 확정, 서버는 `answer` 번호 배열만 내려줌).
+- 이해 확인 완료: 내용 기반 업로드 검증, 이미지 배열 모양과 `size` 순서, 행 우선 위치(`y×width+x`), `uint8` 언더플로, 브로드캐스팅, 위치≠색 번호, 검정이 없으면 다른 색으로 바뀜, 서버 설정 오류는 500.
+
+### 다음 세션: 5단계 프로젝트 관리 (2026-12-11 저장)
+
+설명 순서는 흐름 → 이번 범위 → 명세입니다.
+
+- 먼저 할 일(사용자): ④ 커밋(`api/previews.py`·`api/upload.py` 추가, `api/image.py` 삭제 포함) → PR → `main` 병합.
+- 4단계 완료: `check_file` 분리, `POST /projects`를 이미지 업로드+form으로 변경, `ARTS`·`ART_CONTENT` 저장(`flush`로 `art_id`를 얻고 `commit` 한 번). 개발 DB에서 길이 확인. `test_projects.py`의 도우미 함수는 사용자, 나머지 수정은 Claude가 작성(사용자 요청).
+- `ARTS.width`·`height`는 픽셀이 아니라 **격자 칸 수**(`shape`는 `(height, width)`). 미리보기·칠하는 화면·완성작 모두 영역 크기로 자르지 않음. 배경화면 비율 조정은 7단계.
+- 이해 확인 완료: 예외가 FastAPI까지 올라가 응답이 되는 흐름, 두 커밋의 문제, `painted` 초기값, 칸당 1바이트와 위치 계산, `monkeypatch`는 사용하는 쪽 이름을 바꿈(처음엔 어려워함).
+- 5단계 첫 작업 후보: 프론트가 칠하는 화면을 그릴 수 있게 `answer`·`painted`·팔레트를 내려주는 조회 API(범위는 `readme.md` 5단계와 함께 정함). 참여·공유는 사용자 계정(`PARTICIPANTS`)이 필요함.
+- 정리 항목: `image/img_test.py` 삭제, `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수.
+
+### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
+
+- 배경: 손으로 고른 64색은 입력 이미지의 탁한 색조(chroma 10~20)가 비어 무채색으로 뭉침(무채색 칸 41%, 원본 17%). Lab 거리(`distance(metric="lab")`, `quantize_img` 기본)로 바꾸고 탁한 색 24개(65~88)를 더하면 19%·평균 ΔE 12.8→8.5로 개선됐으나, 색이 늘어도 바지 선 같은 국소 대비는 합쳐질 수 있음(대비는 `apply_edge`가 담당, `img_test.py`는 아직 호출 안 함). 단일 이미지 측정이라 일반화 확인 필요.
+- 방식: ① 균일 색(RGB 격자와 Lab 격자 둘 다 만들어 비교, Lab은 sRGB 범위 밖 걸러냄) + ② 샘플 이미지의 `generate_pixel` 격자 칸에서 Lab k-means(이미지당 같은 수의 칸, KNN 아님) + ③ 합치기(새 색이 기존 색과 ΔE 기준 미만이면 버림, 균일 색으로 표현이 안 되는 칸만 k-means하는 안도 가능).
+- 현재 시드는 손으로 고른 **88색으로 확정(2026-12-10, 1~64 기존 + 65~88 탁한 색 추가)**. 배포 후 이 계획의 목표 총 색 개수는 64(균일 약 24 + 데이터 약 40은 실험 변수, 검정·흰색은 1·2번 고정)이며, 88색과의 비교도 기준선에 포함. 평가는 학습에 쓰지 않은 이미지로 평균 ΔE, 무채색 칸 비율, chroma 유지, 한 그림에서 쓰인 서로 다른 색 수를 기준선(손 64색·88색)과 비교.
+- 순서: ① 균일 팔레트 생성기(RGB·Lab) → ② 평가 스크립트 → ③ 샘플 이미지 수집(사용자, 사진·일러스트 섞어 10장 이상, 저장소에 올리지 않음) → ④ k-means와 합치기·비교 → ⑤ 가장 좋은 팔레트로 시드 교체(`COLOR` 비우고 `color_seed.py` 재실행) (2026-12-10: 지금은 현재 색상셋으로 4단계 나머지를 먼저 진행하고 이 계획은 배포 후에 함).
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 

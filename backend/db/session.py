@@ -14,3 +14,4 @@ def get_db():
         yield session
     finally:
         session.close()
+        
