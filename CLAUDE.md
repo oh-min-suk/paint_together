@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-3단계 완료(PR #3 병합 `6aca247`). 4단계(이미지 변환) 완료(2026-12-11, `feature/image`, ④는 미커밋·`main`에 미병합). 다음은 5단계입니다(아래 "다음 세션"). 테스트는 `test_projects.py` 9개(PostgreSQL 필요)와 `test_images.py` 10개(DB 불필요), 전체 19개 통과(2026-12-11)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+4단계(이미지 변환)까지 완료·병합(PR #4 `4bf6ef4`). 5단계 진행 중(`feature/manage_project`): 그림 내용 조회 API 완료(2026-12-12). 테스트는 `test_projects.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 21개 통과(2026-12-12)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -36,7 +36,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
   - 확정(2026-12-06): 이미지 변환 코드는 `image/`에 둡니다(순수 계산, `config`·`db` 모르게). 폴더와 `__init__.py`는 사용자가 직접 만듭니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
 - 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/upload.py`(`check_file`: 10MB·5000×5000 초과와 압축 폭탄 413, 이미지 아님·PNG/JPEG 외 422), `api/previews.py`(`POST /image`: 파일+좌표 4개, 12장 미리보기를 base64로 응답), `api/projects.py`(`POST /projects` 201: 파일+form(`title`, 좌표 4개, `window_level`, `edge_level`) → 변환 → `ARTS`·`ART_CONTENT` 한 트랜잭션 저장, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `image/`(`pixel.py`, `quantize_color.py`, `convert.py`, `exception.py`), `db/`(`color_util.py`, `color_seed.py`), `schemas/project.py`(`ProjectCreate`: form 모델, 좌표 0~5000, `ArtResponse`, `ArtPatch`).
-- Git: 작업 브랜치 `feature/image`(마지막 커밋 `97989ee`(2026-12-11), `main`에 미병합), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- Git: 작업 브랜치 `feature/manage_project`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## ERD (확정, `PALETTE`는 삭제)
@@ -101,16 +101,16 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - 미결정: 원본 이미지 저장 여부(7단계 재검토). 번호 표시는 **프론트에서 그림**(2026-12-11 확정, 서버는 `answer` 번호 배열만 내려줌).
 - 이해 확인 완료: 내용 기반 업로드 검증, 이미지 배열 모양과 `size` 순서, 행 우선 위치(`y×width+x`), `uint8` 언더플로, 브로드캐스팅, 위치≠색 번호, 검정이 없으면 다른 색으로 바뀜, 서버 설정 오류는 500.
 
-### 다음 세션: 5단계 프로젝트 관리 (2026-12-11 저장)
+### 5단계 프로젝트 관리 (2026-12-12 저장)
 
 설명 순서는 흐름 → 이번 범위 → 명세입니다.
 
-- 먼저 할 일(사용자): ④ 커밋(`api/previews.py`·`api/upload.py` 추가, `api/image.py` 삭제 포함) → PR → `main` 병합.
-- 4단계 완료: `check_file` 분리, `POST /projects`를 이미지 업로드+form으로 변경, `ARTS`·`ART_CONTENT` 저장(`flush`로 `art_id`를 얻고 `commit` 한 번). 개발 DB에서 길이 확인. `test_projects.py`의 도우미 함수는 사용자, 나머지 수정은 Claude가 작성(사용자 요청).
+- 순서(2026-12-11 결정): ① 그림 내용 조회 API(완료) → ② 가입·로그인 → ③ 참여·공유와 이어하기. 가입·로그인은 `readme.md` 로드맵에 항목이 없지만 5단계에 포함합니다.
+- ① `GET /projects/{art_id}/content`: `width`·`height`, `palette`(전체 색상표), `answer`·`painted`(base64), 없으면 404. 응답 모델 `ArtGet`. 권한 검사는 ② 이후에 추가합니다.
 - `ARTS.width`·`height`는 픽셀이 아니라 **격자 칸 수**(`shape`는 `(height, width)`). 미리보기·칠하는 화면·완성작 모두 영역 크기로 자르지 않음. 배경화면 비율 조정은 7단계.
-- 이해 확인 완료: 예외가 FastAPI까지 올라가 응답이 되는 흐름, 두 커밋의 문제, `painted` 초기값, 칸당 1바이트와 위치 계산, `monkeypatch`는 사용하는 쪽 이름을 바꿈(처음엔 어려워함).
-- 5단계 첫 작업 후보: 프론트가 칠하는 화면을 그릴 수 있게 `answer`·`painted`·팔레트를 내려주는 조회 API(범위는 `readme.md` 5단계와 함께 정함). 참여·공유는 사용자 계정(`PARTICIPANTS`)이 필요함.
-- 정리 항목: `image/img_test.py` 삭제, `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수.
+- 이해 확인 완료: 예외가 FastAPI까지 올라가 응답이 되는 흐름, 두 커밋의 문제, `painted` 초기값, 칸당 1바이트와 위치 계산, `monkeypatch`는 사용하는 쪽 이름을 바꿈, 0 바이트의 base64, JSON 객체 키는 문자열, `answer` 번호는 `palette`의 부분집합.
+- 추가 기능(2026-12-12): 참여자 캐릭터를 화면에 표시. 6단계 WebSocket 이동 이벤트와 10단계 화면으로 처리하며, 캐릭터는 매번 바꿀 수 있어 DB에 저장하지 않음.
+- 정리 항목: `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수.
 
 ### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
 
