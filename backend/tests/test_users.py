@@ -2,6 +2,7 @@ from db.models import Base, Participants
 from config.settings import JWT_SECRET_KEY
 from tests.test_projects import client, engine_test, SessionLocal_test
 import pytest
+from datetime import datetime, timedelta, timezone
 import time
 import jwt
 
@@ -67,3 +68,32 @@ def test_login_fail():
     assert unknown_user.status_code == 401
     #어느 쪽이 틀렸는지 알 수 없어야 함
     assert wrong_password.json() == unknown_user.json()
+
+def get_me(token):
+    return client.get("/users/me", headers = {"Authorization": f"Bearer {token}"})
+
+def make_token(user_id:str, hours:int, key:str = JWT_SECRET_KEY):
+    exp = datetime.now(timezone.utc) + timedelta(hours = hours)
+    return jwt.encode({"sub": user_id, "exp": exp}, key, algorithm = "HS256")
+
+def test_me_success():
+    enroll_helper(nickname = "nick")
+    token = client.post("/login", json = {"user_id": "tester", "password": "password1"}
+                        ).json()["access_token"]
+
+    res = get_me(token)
+    assert res.status_code == 200
+    assert res.json() == {"user_id": "tester", "nickname": "nick"}
+
+def test_me_without_token():
+    res = client.get("/users/me")
+    assert res.status_code == 401
+
+def test_me_invalid_token():
+    enroll_helper()
+
+    #만료, 다른 키로 서명, 없는 사용자
+    for token in [make_token("tester", -1),
+                  make_token("tester", 1, key = "x" * 32),
+                  make_token("ghost", 1)]:
+        assert get_me(token).status_code == 401

@@ -8,9 +8,8 @@ from db.session import get_db
 from schemas.user import UserInfo, UserInfoResponse, LogInInfo, JWTResponse
 from db.models import Participants
 from config.settings import JWT_SECRET_KEY
+from api.auth import get_current_user, TTL, ALG
 router = APIRouter()
-
-TTL = 1
 
 @router.post("/users",response_model = UserInfoResponse, status_code = 201)
 def enroll_user(info:UserInfo, session:Session = Depends(get_db)):
@@ -49,6 +48,10 @@ def make_JWT(log_info:LogInInfo, session:Session = Depends(get_db)):
     #JWT 발급
     token = jwt.encode({"sub": user.user_id, 
                 "exp": datetime.now(timezone.utc) + timedelta(hours = TTL)}
-               , JWT_SECRET_KEY, algorithm="HS256")
+               , JWT_SECRET_KEY, algorithm= ALG)
     
     return {"access_token": token, "token_type": "bearer"}
+
+@router.get("/users/me", status_code = 200, response_model = UserInfoResponse)
+def verify_JWT(user:Participants = Depends(get_current_user)):
+    return {"user_id":user.user_id, "nickname":user.nickname}
