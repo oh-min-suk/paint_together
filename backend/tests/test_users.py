@@ -1,6 +1,9 @@
 from db.models import Base, Participants
+from config.settings import JWT_SECRET_KEY
 from tests.test_projects import client, engine_test, SessionLocal_test
 import pytest
+import time
+import jwt
 
 #DB 초기화용 fixture생성
 @pytest.fixture(autouse = True)
@@ -40,3 +43,27 @@ def test_enroll_duplicate():
     #먼저 가입한 정보가 그대로인지 확인
     with SessionLocal_test() as session:
         assert session.get(Participants, "tester").nickname == "first"
+
+def test_login_success():
+    enroll_helper()
+    before = int(time.time())
+
+    res = client.post("/login", json = {"user_id": "tester", "password": "password1"})
+    assert res.status_code == 200
+    assert res.json()["token_type"] == "bearer"
+
+    #서명 검증 후 내용 확인
+    payload = jwt.decode(res.json()["access_token"], JWT_SECRET_KEY, algorithms = ["HS256"])
+    assert payload["sub"] == "tester"
+    #만료는 지금부터 1시간 뒤
+    assert before + 3600 <= payload["exp"] <= int(time.time()) + 3600
+
+def test_login_fail():
+    enroll_helper()
+
+    wrong_password = client.post("/login", json = {"user_id": "tester", "password": "password2"})
+    unknown_user = client.post("/login", json = {"user_id": "nobody", "password": "password1"})
+    assert wrong_password.status_code == 401
+    assert unknown_user.status_code == 401
+    #어느 쪽이 틀렸는지 알 수 없어야 함
+    assert wrong_password.json() == unknown_user.json()

@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-4단계(이미지 변환)까지 완료·병합(PR #4 `4bf6ef4`). 5단계 진행 중(`feature/manage_project`): 그림 내용 조회 API 완료(2026-12-12). 테스트는 `test_projects.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 21개 통과(2026-12-12)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+4단계(이미지 변환)까지 완료·병합(PR #4 `4bf6ef4`). 5단계 진행 중(`feature/manage_project`): 그림 내용 조회 API와 가입 API(`POST /users`, `pwdlib` Argon2), 로그인 API(`POST /login`, `PyJWT`, `.env`의 `JWT_SECRET_KEY`) 완료(2026-12-12). 테스트는 `test_projects.py`·`test_users.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 26개 통과(2026-12-12)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -105,7 +105,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 설명 순서는 흐름 → 이번 범위 → 명세입니다.
 
-- 순서(2026-12-11 결정): ① 그림 내용 조회 API(완료) → ② 가입·로그인 → ③ 참여·공유와 이어하기. 가입·로그인은 `readme.md` 로드맵에 항목이 없지만 5단계에 포함합니다.
+- 순서(2026-12-11 결정): ① 그림 내용 조회 API(완료) → ② 가입(완료)·로그인(JWT, 만료 1시간·refresh token 없음, 로그인 완료. 다음은 JWT를 확인해 현재 사용자를 알아내는 부분) → ③ 참여·공유와 이어하기. 가입·로그인은 `readme.md` 로드맵에 항목이 없지만 5단계에 포함합니다.
 - ① `GET /projects/{art_id}/content`: `width`·`height`, `palette`(전체 색상표), `answer`·`painted`(base64), 없으면 404. 응답 모델 `ArtGet`. 권한 검사는 ② 이후에 추가합니다.
 - `ARTS.width`·`height`는 픽셀이 아니라 **격자 칸 수**(`shape`는 `(height, width)`). 미리보기·칠하는 화면·완성작 모두 영역 크기로 자르지 않음. 배경화면 비율 조정은 7단계.
 - 이해 확인 완료: 예외가 FastAPI까지 올라가 응답이 되는 흐름, 두 커밋의 문제, `painted` 초기값, 칸당 1바이트와 위치 계산, `monkeypatch`는 사용하는 쪽 이름을 바꿈, 0 바이트의 base64, JSON 객체 키는 문자열, `answer` 번호는 `palette`의 부분집합.

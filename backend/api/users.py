@@ -1,11 +1,16 @@
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from pwdlib import PasswordHash
+from datetime import datetime, timedelta, timezone
+import jwt
 
 from db.session import get_db
-from schemas.user import UserInfo, UserInfoResponse
+from schemas.user import UserInfo, UserInfoResponse, LogInInfo, JWTResponse
 from db.models import Participants
+from config.settings import JWT_SECRET_KEY
 router = APIRouter()
+
+TTL = 1
 
 @router.post("/users",response_model = UserInfoResponse, status_code = 201)
 def enroll_user(info:UserInfo, session:Session = Depends(get_db)):
@@ -27,3 +32,23 @@ def enroll_user(info:UserInfo, session:Session = Depends(get_db)):
     session.refresh(user)
     
     return {"user_id":user.user_id, "nickname":user.nickname}
+
+@router.post("/login", status_code = 200, response_model = JWTResponse)
+def make_JWT(log_info:LogInInfo, session:Session = Depends(get_db)):
+    user = session.get(Participants, log_info.user_id)
+    if user is None:
+        raise HTTPException(status_code = 401, detail = "invalid id or password")
+    
+    #hash pw 검증
+    password_hash = PasswordHash.recommended()
+    verified = password_hash.verify(log_info.password, user.hash_pw)
+    
+    if not verified:
+        raise HTTPException(status_code = 401, detail = "invalid id or password")
+    
+    #JWT 발급
+    token = jwt.encode({"sub": user.user_id, 
+                "exp": datetime.now(timezone.utc) + timedelta(hours = TTL)}
+               , JWT_SECRET_KEY, algorithm="HS256")
+    
+    return {"access_token": token, "token_type": "bearer"}
