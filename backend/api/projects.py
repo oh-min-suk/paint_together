@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
-from schemas.project import ProjectCreate, ArtResponse, ArtPatch
+from schemas.project import ProjectCreate, ArtResponse, ArtPatch, ArtGet
 from sqlalchemy.orm import Session
+import base64
 
 from db.session import get_db
 from db.models import Arts, ArtContent
@@ -48,6 +49,26 @@ def init_grid(file:UploadFile = File(),
     return {"art_id": arts.art_id, "title": arts.title,
             "width": arts.width, "height": arts.height,
             "complete": arts.complete, "last_edit": arts.last_edit}
+
+@router.get("/projects/{art_id}/content", response_model = ArtGet)
+def get_art_content(art_id:int, session:Session = Depends(get_db)):
+    #width, height, palette(전체 색) 추출
+    metadata = session.get(Arts, art_id)
+    
+    if metadata is None:
+        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
+    
+    width, height = metadata.width, metadata.height
+    palette = get_base_color(session)
+    
+    #answer, painted 문자열 변환
+    content = session.get(ArtContent, art_id)
+    answer = base64.b64encode(content.answer).decode('utf-8')
+    painted = base64.b64encode(content.painted).decode('utf-8')
+    
+    return {"art_id":art_id, "width":width, "height":height,
+            "palette": palette, "answer":answer, "painted":painted}
+    
 
 @router.get("/projects/{art_id}", response_model = ArtResponse)
 def get_metadata(art_id: int,session:Session = Depends(get_db)):

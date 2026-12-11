@@ -8,6 +8,7 @@ from db.models import Base, ArtContent
 from db.color_seed import seed_colors
 from tests.test_images import make_image
 import pytest
+import base64
 
 #테스트 db 연결 세션 생성
 def get_test_db():
@@ -68,6 +69,38 @@ def test_create_project_success():
         assert content is not None
         assert len(content.answer) == 40 * 30
         assert content.painted == bytes(40 * 30)
+
+def test_get_project_success():
+    #get할 데이터 생성
+    res = request_helper("cat")
+    art_id = res.json()["art_id"]
+    
+    #크기 확인
+    res = client.get(f"projects/{art_id}/content")
+    content = res.json()
+    assert res.status_code == 200
+    assert content["width"] == 40 and content["height"] == 30
+    
+    #문자열 원시 바이트 변환 후 모두 color_set의 값인지 확인
+    answer = base64.b64decode(content["answer"].encode('utf-8'))
+    answer_set = set(answer)
+    
+    painted = base64.b64decode(content["painted"].encode('utf-8'))
+    painted_set = set(painted)
+    
+    assert len(answer) == len(painted) == content["width"] * content["height"]
+    assert answer_set <= {int(num) for num in content["palette"].keys()}
+    assert painted_set <= {0}
+
+def test_get_content_fail():
+    #빈 DB에서 조회
+    result = client.get("/projects/100/content")
+    assert result.status_code == 404
+
+    #행 있는 DB에서 없는 id 조회
+    art_id = request_helper("cat").json()["art_id"] + 100
+    result = client.get(f"/projects/{art_id}/content")
+    assert result.status_code == 404
 
 def test_create_project_reversed_area():
     img = make_image(1, 400, 300, "PNG")
