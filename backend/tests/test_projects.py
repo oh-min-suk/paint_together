@@ -4,7 +4,9 @@ from db.session import get_db
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from config.settings import TEST_DATABASE_URL
-from db.models import Base
+from db.models import Base, ArtContent
+from db.color_seed import seed_colors
+from tests.test_images import make_image
 import pytest
 
 #테스트 db 연결 세션 생성
@@ -14,6 +16,17 @@ def get_test_db():
         yield session
     finally:
         session.close()
+
+def request_helper(title:str):
+    img = make_image(1, 400, 300, "PNG")
+    form = {"title": title, 
+            "left":0, "upper":0, "right":400, "lower": 300,
+            "window_level":0, "edge_level":0}
+    res = client.post("/projects", files = {"file":("img_file", img.getvalue(), "PNG")}
+                      , data = form)
+    return res
+    
+    
 
 #test database와 연결
 engine_test = create_engine(TEST_DATABASE_URL)
@@ -25,7 +38,9 @@ client = TestClient(app)
 
 #DB 초기화용 fixture생성
 @pytest.fixture(autouse = True)
-def set_test_db():
+def set_test_db(monkeypatch):
+    #테스트 DB의 COLOR는 비어 있으므로 팔레트를 시드 색상으로 교체
+    monkeypatch.setattr("api.projects.get_base_color", lambda session: seed_colors)
     Base.metadata.create_all(bind = engine_test)
     
     yield 
@@ -39,26 +54,32 @@ def test_hello():
     assert response.json() == {"message":"hello"}
 
 def test_create_project_success():
-    correct_content = {"title":"cat", "width":32, "height":32}
-    correct = client.post("/projects",
-                          json = correct_content)
+    #400x300 영역, window 10px -> 40x30칸
+    correct = request_helper("cat")
 
     answer = correct.json()
     assert correct.status_code == 201
-    assert ("cat", 32, 32) == (answer["title"], answer["width"], answer["height"])
+    assert ("cat", 40, 30) == (answer["title"], answer["width"], answer["height"])
     assert isinstance(answer["art_id"], int) and answer["art_id"] > 0
-    
 
-def test_create_project_negative_width():
-    wrong_content = {"title":"cat", "width":-5, "height":32}
-    wrong = client.post("/projects",
-                        json = wrong_content)
+    #저장된 내용 확인
+    with SessionLocal_test() as session:
+        content = session.get(ArtContent, answer["art_id"])
+        assert content is not None
+        assert len(content.answer) == 40 * 30
+        assert content.painted == bytes(40 * 30)
+
+def test_create_project_reversed_area():
+    img = make_image(1, 400, 300, "PNG")
+    form = {"title": "cat",
+            "left":400, "upper":0, "right":0, "lower": 300,
+            "window_level":0, "edge_level":0}
+    wrong = client.post("/projects", files = {"file":("img_file", img.getvalue(), "PNG")},
+                        data = form)
     assert wrong.status_code == 422
 
 def test_get_art_id_success():
-    content = {"title":"cat", "width":32, "height":32}
-    response = client.post("/projects",
-                          json = content)
+    response = request_helper("cat")
 
     art_id = response.json()["art_id"]
     result = client.get(f"/projects/{art_id}")
@@ -78,9 +99,7 @@ def test_get_art_id_fail():
     assert result.status_code == 404
     
     #행 있는 DB에서 조회
-    content = {"title":"cat", "width":32, "height":32}
-    response = client.post("/projects",
-                          json = content)
+    response = request_helper("cat")
 
     art_id = response.json()["art_id"] + 100
     result = client.get(f"/projects/{art_id}")
@@ -88,8 +107,7 @@ def test_get_art_id_fail():
     
 def test_patch_art_success():
     #수정할 데이터 생성
-    content = {"title":"cat", "width":32, "height":32}
-    data = client.post("/projects",json = content).json()
+    data = request_helper("cat").json()
     art_id = data["art_id"]
     
     #수정 요청
@@ -121,8 +139,7 @@ def test_patch_art_success():
 
 def test_patch_art_fail():
     #수정할 데이터 생성
-    content = {"title":"cat", "width":32, "height":32}
-    data = client.post("/projects",json = content).json()
+    data = request_helper("cat").json()
     art_id = data["art_id"]
     
     #잘못된 id로 조회하는 경우
@@ -138,12 +155,10 @@ def test_patch_art_fail():
 
 def test_delete_art_success():
     #2개의 데이터 생성
-    content = {"title":"cat", "width":32, "height":32}
-    data = client.post("/projects",json = content).json()
+    data = request_helper("cat").json()
     target_id = data["art_id"]
     
-    content = {"title":"dog", "width":32, "height":32}
-    data = client.post("/projects",json = content).json()
+    data = request_helper("dog").json()
     art_id = data["art_id"]
     
     #삭제 후 결과 확인
@@ -158,12 +173,10 @@ def test_delete_art_success():
 
 def test_delete_art_fail():
     #2개의 데이터 생성
-    content = {"title":"cat", "width":32, "height":32}
-    data = client.post("/projects",json = content).json()
+    data = request_helper("cat").json()
     target_id = data["art_id"]
     
-    content = {"title":"dog", "width":32, "height":32}
-    data = client.post("/projects",json = content).json()
+    data = request_helper("dog").json()
     art_id = data["art_id"]
     
     #없는 것 삭제 시도

@@ -1,22 +1,49 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
 from schemas.project import ProjectCreate, ArtResponse, ArtPatch
-from db.session import get_db
 from sqlalchemy.orm import Session
-from db.models import Arts
+
+from db.session import get_db
+from db.models import Arts, ArtContent
+from api.upload import check_file
+from image.convert import convert_to_pixel
+from image.exception import ImageAreaError
+from db.color_util import get_base_color
 
 #Arts와 연결된 API router
 router = APIRouter()
 
 #새 작품 메타데이터 생성
 @router.post("/projects",  status_code = 201, response_model = ArtResponse)
-def post_result(project:ProjectCreate, 
-                session:Session = Depends(get_db)):
+def init_grid(file:UploadFile = File(),
+            project:ProjectCreate = Form(), 
+            session:Session = Depends(get_db)):
+    #도안 생성 위한 자료 생성
+    area = (project.left, project.upper, project.right, project.lower)
+    img = check_file(file)
+    base_color = get_base_color(session)
     
-    arts = Arts(title = project.title, width = project.width, 
-                height = project.height)
+    #기본 도안 생성
+    try:
+        grid = convert_to_pixel(img, base_color, area,
+                                project.window_level, project.edge_level)
+    except ImageAreaError:
+        raise HTTPException(status_code = 422, detail = "invalid area")
+    
+    #ARTS DB에 저장할 객체 생성 후 저장
+    height, width = grid.shape
+    arts = Arts(title = project.title, width = width, height = height)
+    
     session.add(arts)
+    session.flush()
+    
+    #ARTCONTENT DB에 저장할 객체 생성 후 저장
+    pk = arts.art_id
+    paint = bytes(height*width)
+    base = grid.tobytes()
+    content = ArtContent(art_id = pk, answer = base, painted = paint)
+    
+    session.add(content)
     session.commit()
-    session.refresh(arts)
     
     return {"art_id": arts.art_id, "title": arts.title,
             "width": arts.width, "height": arts.height,

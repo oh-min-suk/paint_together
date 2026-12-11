@@ -24,7 +24,7 @@ def make_image(size:int, width:int, height:int, format:str, color:str = "RGB") -
 
 def test_get_img_success(monkeypatch):
     #팔레트를 DB 대신 시드 색상으로 교체 (DB 없이 실행)
-    monkeypatch.setattr("api.image.get_base_color", lambda session: seed_colors)
+    monkeypatch.setattr("api.previews.get_base_color", lambda session: seed_colors)
 
     #정상 PNG, JPEG (좌표 400x300이 들어가는 크기)
     png = make_image(1, 400, 300, "PNG")
@@ -48,7 +48,7 @@ def test_get_img_success(monkeypatch):
         assert Image.open(BytesIO(raw)).size == PREVIEW_SIZES[preview["window_level"]]
 
 def test_get_img_partial_area(monkeypatch):
-    monkeypatch.setattr("api.image.get_base_color", lambda session: seed_colors)
+    monkeypatch.setattr("api.previews.get_base_color", lambda session: seed_colors)
 
     #흰 이미지의 가운데 일부를 영역으로 선택
     buffer = BytesIO()
@@ -64,7 +64,7 @@ def test_get_img_partial_area(monkeypatch):
         assert decoded.getextrema() == ((255, 255), (255, 255), (255, 255))
 
 def test_get_img_area_fail(monkeypatch):
-    monkeypatch.setattr("api.image.get_base_color", lambda session: seed_colors)
+    monkeypatch.setattr("api.previews.get_base_color", lambda session: seed_colors)
 
     #영역이 이미지를 벗어남
     png = make_image(0, 100, 100, "PNG")

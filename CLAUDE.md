@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-3단계 완료(PR #3 병합 `6aca247`). 4단계(이미지 변환) 진행 중: 변환 파이프라인과 미리보기 생성까지 완료, 다음은 미리보기 JSON 응답입니다(아래 "다음 세션"). 테스트는 `test_projects.py` 9개(PostgreSQL 필요)와 `test_images.py` 9개(DB 불필요)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+3단계 완료(PR #3 병합 `6aca247`). 4단계(이미지 변환) 완료(2026-12-11, `feature/image`, ④는 미커밋·`main`에 미병합). 다음은 5단계입니다(아래 "다음 세션"). 테스트는 `test_projects.py` 9개(PostgreSQL 필요)와 `test_images.py` 10개(DB 불필요), 전체 19개 통과(2026-12-11)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -35,8 +35,8 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
   - 현재: `api`, `schemas`, `db`(`session.py`: `engine`, `SessionLocal`, `get_db`; `models.py`), `config`(`settings.py`: `.env`에서 `DATABASE_URL`, `TEST_DATABASE_URL` 로드), `tests`(`test_images.py`: `make_image`, 성공·실패 테스트; `test_projects.py`: 테스트 9개, 테스트용 engine·세션 팩토리·`get_test_db`·`dependency_overrides` 등록, fixture `set_test_db`가 테스트마다 `create_all`/`drop_all`). 주식용 폴더(`analysis`, `web_crawling`, `workers`)는 삭제 완료.
   - 확정(2026-12-06): 이미지 변환 코드는 `image/`에 둡니다(순수 계산, `config`·`db` 모르게). 폴더와 `__init__.py`는 사용자가 직접 만듭니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
-- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/projects.py`(`POST /projects` 201, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `api/image.py`(`POST /image`: 파일+좌표 4개, 10MB·5000×5000 초과와 압축 폭탄 413, 이미지 아님·PNG/JPEG 외·잘못된 영역 422, 응답은 ③에서 변경 예정), `image/`(`pixel.py`, `quantize_color.py`, `convert.py`, `exception.py`), `db/`(`color_util.py`, `color_seed.py`), `schemas/project.py`(`ProjectCreate`, `ArtResponse`, `ArtPatch`).
-- Git: 작업 브랜치 `feature/image`(마지막 커밋 `f398611`(2026-12-10), `main`에 미병합), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/upload.py`(`check_file`: 10MB·5000×5000 초과와 압축 폭탄 413, 이미지 아님·PNG/JPEG 외 422), `api/previews.py`(`POST /image`: 파일+좌표 4개, 12장 미리보기를 base64로 응답), `api/projects.py`(`POST /projects` 201: 파일+form(`title`, 좌표 4개, `window_level`, `edge_level`) → 변환 → `ARTS`·`ART_CONTENT` 한 트랜잭션 저장, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `image/`(`pixel.py`, `quantize_color.py`, `convert.py`, `exception.py`), `db/`(`color_util.py`, `color_seed.py`), `schemas/project.py`(`ProjectCreate`: form 모델, 좌표 0~5000, `ArtResponse`, `ArtPatch`).
+- Git: 작업 브랜치 `feature/image`(마지막 커밋 `97989ee`(2026-12-11), `main`에 미병합), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## ERD (확정, `PALETTE`는 삭제)
@@ -93,26 +93,24 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 ### 4단계 결정 사항 (유효한 것만)
 
-- 흐름: 프론트가 원본 위에서 영역 선택(비율 자유) → **미리보기**: 이미지+좌표 4개 → 서버가 window 3 × 윤곽 4 = 12장을 **한 번에** 응답(2026-12-10), 아무것도 저장 안 함 → **확정**: 프론트가 보관한 원본+같은 좌표+단계 번호 2개+제목 → 서버가 다시 변환해 저장(클라이언트 격자는 믿지 않음).
+- 흐름: 프론트가 원본 위에서 영역 선택(비율 자유) → **미리보기**(자르지 않음): 이미지+좌표 4개 → 서버가 window 3 × 윤곽 4 = 12장을 **한 번에** 응답(2026-12-10), 아무것도 저장 안 함 → **확정**: 프론트가 보관한 원본+같은 좌표+단계 번호 2개+제목 → 서버가 다시 변환해 저장(클라이언트 격자는 믿지 않음).
 - 변환: EXIF 회전·투명은 흰색 → 영역 자르기 → window median(numpy) → 윤곽 칸 검정(원본에서 블러 σ=3 + Canny, R·G·B·흑백) → Lab 최근접 팔레트 매칭.
 - `WINDOW_LEVELS` 0~2(10·15·20), `EDGE_LEVELS` 0~3 최종 확정, 튜닝하지 않음. 영역 상한 1600px, 업로드 상한 5000px·10MB. 업로드 최소 50px 검증은 미구현(422로 확정).
 - 오류: `ImageAreaError`·`LevelError`는 422, `PaletteError`(서버 설정 문제)는 500. `image/`는 HTTP·DB를 모릅니다.
 - `COLOR_CODE`는 정수 `0xRRGGBB`, 88색 시드(`python -m db.color_seed`, 1=검정, 2=흰색). 개발 DB 88행 확인(2026-12-10).
-- 미결정: 원본 이미지 저장 여부(7단계 재검토), 번호 표시를 서버·프론트 중 어디서 그릴지.
+- 미결정: 원본 이미지 저장 여부(7단계 재검토). 번호 표시는 **프론트에서 그림**(2026-12-11 확정, 서버는 `answer` 번호 배열만 내려줌).
 - 이해 확인 완료: 내용 기반 업로드 검증, 이미지 배열 모양과 `size` 순서, 행 우선 위치(`y×width+x`), `uint8` 언더플로, 브로드캐스팅, 위치≠색 번호, 검정이 없으면 다른 색으로 바뀜, 서버 설정 오류는 500.
 
-### 다음 세션: 아래 ③ 설명부터 이어서 할 것 (2026-12-10 사용자 요청)
+### 다음 세션: 5단계 프로젝트 관리 (2026-12-11 저장)
 
 설명 순서는 흐름 → 이번 범위 → 명세입니다.
 
-- 완료(2026-12-10): `image/convert.py`의 `convert_to_pixel`(번호 배열 `(y,x)`만 반환)과 `make_preview`(`{window_level: {edge_level: PIL 이미지}}`), `db/color_util.py`의 `get_base_color`, `POST /image`의 좌표 form 필드·팔레트 읽기·`ImageAreaError`→422. 전체 테스트 18개 통과(`test_images.py`는 `monkeypatch`로 DB 없이 실행, Claude가 수정). 미커밋: `api/image.py`, `image/convert.py`, `db/color_util.py`, `tests/test_images.py`, `CLAUDE.md`.
-- 시작할 때 확인: `/docs`에서 `preview num`이 12인지(사용자 확인 전).
-- ③ 이미지를 JSON으로 응답 (다음 작업)
-  - 흐름: `make_preview` 결과(PIL 12장) → 각 장을 `BytesIO`에 PNG로 저장 → base64 글자로 변환 → JSON 응답. JSON은 바이트를 담지 못해 base64를 씁니다(크기 약 1/3 증가). `BytesIO`는 테스트의 `make_image`에서 이미 썼습니다.
-  - 범위: `api/image.py`만. `{window_level, edge_level, image}` 12개 목록으로 응답하고 임시 필드(`color num`, `preview num` 등)는 제거. 성공 테스트에서 12개인지 확인.
-  - 참고: 12장 생성은 1058×706에서 1.7초, 1600×1600에서 5.7초, 응답 약 370KB 이하. 느리면 반복 계산을 나중에 줄입니다.
-- ④ 확정 요청: `POST /projects`를 파일+좌표+단계 번호+제목으로 변경, `ARTS`·`ART_CONTENT`(`ANSWER`=번호 배열 `tobytes()`, `PAINTED`=0)를 한 트랜잭션 저장, `LevelError`→422, `test_projects.py` 수정.
-- 정리 항목: `image/img_test.py` 삭제, `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수, 격자 최대 160칸과 schema 8~128 불일치, `readme.md` 4단계 체크.
+- 먼저 할 일(사용자): ④ 커밋(`api/previews.py`·`api/upload.py` 추가, `api/image.py` 삭제 포함) → PR → `main` 병합.
+- 4단계 완료: `check_file` 분리, `POST /projects`를 이미지 업로드+form으로 변경, `ARTS`·`ART_CONTENT` 저장(`flush`로 `art_id`를 얻고 `commit` 한 번). 개발 DB에서 길이 확인. `test_projects.py`의 도우미 함수는 사용자, 나머지 수정은 Claude가 작성(사용자 요청).
+- `ARTS.width`·`height`는 픽셀이 아니라 **격자 칸 수**(`shape`는 `(height, width)`). 미리보기·칠하는 화면·완성작 모두 영역 크기로 자르지 않음. 배경화면 비율 조정은 7단계.
+- 이해 확인 완료: 예외가 FastAPI까지 올라가 응답이 되는 흐름, 두 커밋의 문제, `painted` 초기값, 칸당 1바이트와 위치 계산, `monkeypatch`는 사용하는 쪽 이름을 바꿈(처음엔 어려워함).
+- 5단계 첫 작업 후보: 프론트가 칠하는 화면을 그릴 수 있게 `answer`·`painted`·팔레트를 내려주는 조회 API(범위는 `readme.md` 5단계와 함께 정함). 참여·공유는 사용자 계정(`PARTICIPANTS`)이 필요함.
+- 정리 항목: `image/img_test.py` 삭제, `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수.
 
 ### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
 

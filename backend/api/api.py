@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from api.projects import router as project_router
-from api.image import router as image_router
+from api.previews import router as image_router
 
 app = FastAPI()
 
