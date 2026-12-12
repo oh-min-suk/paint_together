@@ -34,3 +34,9 @@ class ArtGet(BaseModel):
     palette: Dict[int,int]
     answer: str
     painted: str
+
+class InviteResponse(BaseModel):
+    invite_token:str
+
+class InviteRequest(BaseModel):
+    invite_token:str

@@ -20,8 +20,8 @@ def get_test_db():
         session.close()
 
 #가입 후 로그인해 인증 헤더 생성 (이미 가입돼 있으면 로그인만 성공)
-def auth_header():
-    body = {"user_id": "tester", "password": "password1"}
+def auth_header(user_id:str = "tester"):
+    body = {"user_id": user_id, "password": "password1"}
     client.post("/users", json = body)
     token = client.post("/login", json = body).json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
@@ -250,3 +250,54 @@ def test_delete_art_fail():
     delete_twice = client.delete(f"/projects/{target_id}")
     assert delete_first.status_code == 204
     assert delete_twice.status_code == 404
+
+def invite_helper(art_id:int, user_id:str = "tester"):
+    return client.post(f"/projects/{art_id}/invite", headers = auth_header(user_id))
+
+def join_helper(token:str, headers):
+    return client.post("/projects/join", json = {"invite_token": token}, headers = headers)
+
+def test_invite_and_join_success():
+    art = request_helper("cat").json()
+    token = invite_helper(art["art_id"]).json()["invite_token"]
+    friend = auth_header("friend")
+
+    res = join_helper(token, friend)
+    assert res.status_code == 200
+    assert res.json() == art
+
+    with SessionLocal_test() as session:
+        assert session.get(ParticipantsArt, ("friend", art["art_id"])) is not None
+
+    #같은 초대로 다시 참여해도 에러 없음
+    assert join_helper(token, friend).status_code == 200
+
+def test_invite_fail():
+    art_id = request_helper("cat").json()["art_id"]
+
+    #참여자가 아닌 사용자, 없는 그림, 로그인 안 함
+    assert invite_helper(art_id, "stranger").status_code == 403
+    assert invite_helper(art_id + 100).status_code == 404
+    assert client.post(f"/projects/{art_id}/invite").status_code == 401
+
+def test_join_fail():
+    art_id = request_helper("cat").json()["art_id"]
+    token = invite_helper(art_id).json()["invite_token"]
+    friend = auth_header("friend")
+    login_token = friend["Authorization"].removeprefix("Bearer ")
+
+    #로그인 안 함, 엉터리 문자열, 로그인 토큰을 초대 토큰으로 사용
+    assert client.post("/projects/join", json = {"invite_token": token}).status_code == 401
+    assert join_helper("abc", friend).status_code == 400
+    assert join_helper(login_token, friend).status_code == 400
+
+    #삭제된 그림의 초대
+    client.delete(f"/projects/{art_id}")
+    assert join_helper(token, friend).status_code == 404
+
+def test_invite_token_is_not_login_token():
+    art_id = request_helper("cat").json()["art_id"]
+    token = invite_helper(art_id).json()["invite_token"]
+
+    res = client.get("/users/me", headers = {"Authorization": f"Bearer {token}"})
+    assert res.status_code == 401

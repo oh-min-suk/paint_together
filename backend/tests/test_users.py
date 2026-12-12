@@ -75,6 +75,7 @@ def get_me(token):
 def make_token(user_id:str, hours:int, key:str = JWT_SECRET_KEY):
     exp = datetime.now(timezone.utc) + timedelta(hours = hours)
     return jwt.encode({"sub": user_id, "exp": exp}, key, algorithm = "HS256")
+    
 
 def test_me_success():
     enroll_helper(nickname = "nick")

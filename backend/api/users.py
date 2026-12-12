@@ -8,7 +8,7 @@ from db.session import get_db
 from schemas.user import UserInfo, UserInfoResponse, LogInInfo, JWTResponse
 from db.models import Participants
 from config.settings import JWT_SECRET_KEY
-from api.auth import get_current_user, TTL, ALG
+from api.auth import get_current_user, AUTH_TTL, ALG
 router = APIRouter()
 
 @router.post("/users",response_model = UserInfoResponse, status_code = 201)
@@ -47,7 +47,7 @@ def make_JWT(log_info:LogInInfo, session:Session = Depends(get_db)):
     
     #JWT 발급
     token = jwt.encode({"sub": user.user_id, 
-                "exp": datetime.now(timezone.utc) + timedelta(hours = TTL)}
+                "exp": datetime.now(timezone.utc) + timedelta(hours = AUTH_TTL)}
                , JWT_SECRET_KEY, algorithm= ALG)
     
     return {"access_token": token, "token_type": "bearer"}

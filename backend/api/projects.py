@@ -1,7 +1,8 @@
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
-from schemas.project import ProjectCreate, ArtResponse, ArtPatch, ArtGet
+from schemas.project import ProjectCreate, ArtResponse, ArtPatch, ArtGet, InviteResponse, InviteRequest
 from sqlalchemy.orm import Session
 import base64
+import jwt
 
 from db.session import get_db
 from db.models import Arts, ArtContent, Participants, ParticipantsArt
@@ -9,7 +10,8 @@ from api.upload import check_file
 from image.convert import convert_to_pixel
 from image.exception import ImageAreaError
 from db.color_util import get_base_color
-from api.auth import get_current_user
+from api.auth import get_current_user, make_token, INVITE_TTL, ALG
+from config.settings import JWT_SECRET_KEY
 
 #Arts와 연결된 API router
 router = APIRouter()
@@ -77,6 +79,60 @@ def get_art_content(art_id:int, session:Session = Depends(get_db)):
             "palette": palette, "answer":answer, "painted":painted}
     
 
+@router.post("/projects/{art_id}/invite", response_model = InviteResponse)
+def invite_user(art_id:int, 
+                    session:Session = Depends(get_db),
+                    user:Participants = Depends(get_current_user)):
+    #작품 존재여부 확인
+    art = session.get(Arts,art_id)
+    if art is None:
+        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
+    
+    #사용자 권한 여부 확인
+    authority = session.get(ParticipantsArt, (user.user_id, art_id))
+    if authority is None:
+        raise HTTPException(status_code = 403, detail = f"{user.user_id} doesn't have authority")
+    
+    #초대 토큰 생성
+    token = make_token(art_id, INVITE_TTL, "invite")
+    
+    return {"invite_token": token}
+
+@router.post("/projects/join", response_model = ArtResponse)
+def join_user(token:InviteRequest,
+              user:Participants = Depends(get_current_user), 
+              session:Session = Depends(get_db)):
+    token_str = token.invite_token
+    #토큰 위조, 만료 여부 확인
+    try:
+        decoded = jwt.decode(token_str, JWT_SECRET_KEY, algorithms = [ALG])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code = 400, detail = "invalid token")
+    
+    #invite 토큰인지 확인
+    try:
+        if decoded["type"] == "invite":
+            art = session.get(Arts, decoded["art_id"])
+        else:
+            raise HTTPException(status_code = 400, detail = "invalid token")
+    except KeyError:
+        raise HTTPException(status_code = 400, detail = "invalid token")
+    
+    #art_id 유효한지 확인
+    if art is None:
+        raise HTTPException(status_code = 404, detail = f"{decoded["art_id"]} doesn't exist")
+    
+    #이미 ParticipantsArt에 존재하는지 확인
+    link = session.get(ParticipantsArt, (user.user_id, decoded["art_id"]))
+    if link is None:
+        new_link = ParticipantsArt(user_id = user.user_id, art_id = decoded["art_id"])
+        session.add(new_link)
+        session.commit()
+    
+    #반환할 그림 정보 생성
+    result = get_metadata(art_id = decoded["art_id"], session = session)
+    return result
+    
 @router.get("/projects/{art_id}", response_model = ArtResponse)
 def get_metadata(art_id: int,session:Session = Depends(get_db)):
     metadata = session.get(Arts, art_id)
