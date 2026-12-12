@@ -4,11 +4,12 @@ from sqlalchemy.orm import Session
 import base64
 
 from db.session import get_db
-from db.models import Arts, ArtContent
+from db.models import Arts, ArtContent, Participants, ParticipantsArt
 from api.upload import check_file
 from image.convert import convert_to_pixel
 from image.exception import ImageAreaError
 from db.color_util import get_base_color
+from api.auth import get_current_user
 
 #Arts와 연결된 API router
 router = APIRouter()
@@ -17,7 +18,8 @@ router = APIRouter()
 @router.post("/projects",  status_code = 201, response_model = ArtResponse)
 def init_grid(file:UploadFile = File(),
             project:ProjectCreate = Form(), 
-            session:Session = Depends(get_db)):
+            session:Session = Depends(get_db),
+            user:Participants = Depends(get_current_user)):
     #도안 생성 위한 자료 생성
     area = (project.left, project.upper, project.right, project.lower)
     img = check_file(file)
@@ -42,8 +44,13 @@ def init_grid(file:UploadFile = File(),
     paint = bytes(height*width)
     base = grid.tobytes()
     content = ArtContent(art_id = pk, answer = base, painted = paint)
-    
     session.add(content)
+    
+    #ParticipantsArt에 저장할 객체 생성 후 저장
+    user_art = ParticipantsArt(art_id = pk, user_id = user.user_id)
+    session.add(user_art)
+    
+    #최종 commit
     session.commit()
     
     return {"art_id": arts.art_id, "title": arts.title,

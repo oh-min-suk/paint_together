@@ -4,7 +4,8 @@ from db.session import get_db
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from config.settings import TEST_DATABASE_URL
-from db.models import Base, ArtContent
+from db.models import Base, ArtContent, Arts, ParticipantsArt
+from sqlalchemy import select
 from db.color_seed import seed_colors
 from tests.test_images import make_image
 import pytest
@@ -18,13 +19,20 @@ def get_test_db():
     finally:
         session.close()
 
+#가입 후 로그인해 인증 헤더 생성 (이미 가입돼 있으면 로그인만 성공)
+def auth_header():
+    body = {"user_id": "tester", "password": "password1"}
+    client.post("/users", json = body)
+    token = client.post("/login", json = body).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
 def request_helper(title:str):
     img = make_image(1, 400, 300, "PNG")
     form = {"title": title, 
             "left":0, "upper":0, "right":400, "lower": 300,
             "window_level":0, "edge_level":0}
     res = client.post("/projects", files = {"file":("img_file", img.getvalue(), "PNG")}
-                      , data = form)
+                      , data = form, headers = auth_header())
     return res
     
     
@@ -102,13 +110,34 @@ def test_get_content_fail():
     result = client.get(f"/projects/{art_id}/content")
     assert result.status_code == 404
 
+def test_create_project_saves_participant():
+    art_id = request_helper("cat").json()["art_id"]
+
+    #만든 사람이 참여자로 저장됐는지 확인
+    with SessionLocal_test() as session:
+        link = session.get(ParticipantsArt, ("tester", art_id))
+        assert link is not None
+
+def test_create_project_without_token():
+    img = make_image(1, 400, 300, "PNG")
+    form = {"title": "cat",
+            "left":0, "upper":0, "right":400, "lower": 300,
+            "window_level":0, "edge_level":0}
+    res = client.post("/projects", files = {"file":("img_file", img.getvalue(), "PNG")},
+                      data = form)
+    assert res.status_code == 401
+
+    #아무것도 저장되지 않아야 함
+    with SessionLocal_test() as session:
+        assert session.scalars(select(Arts)).all() == []
+
 def test_create_project_reversed_area():
     img = make_image(1, 400, 300, "PNG")
     form = {"title": "cat",
             "left":400, "upper":0, "right":0, "lower": 300,
             "window_level":0, "edge_level":0}
     wrong = client.post("/projects", files = {"file":("img_file", img.getvalue(), "PNG")},
-                        data = form)
+                        data = form, headers = auth_header())
     assert wrong.status_code == 422
 
 def test_get_art_id_success():
