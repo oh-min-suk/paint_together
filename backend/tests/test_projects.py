@@ -301,3 +301,26 @@ def test_invite_token_is_not_login_token():
 
     res = client.get("/users/me", headers = {"Authorization": f"Bearer {token}"})
     assert res.status_code == 401
+
+def test_get_projects_empty():
+    res = client.get("/projects", headers = auth_header())
+    assert res.status_code == 200
+    assert res.json() == {"projects": []}
+
+def test_get_projects_only_mine():
+    cat = request_helper("cat").json()
+    dog = request_helper("dog").json()
+    friend = auth_header("friend")
+
+    #참여하기 전에는 남의 그림이 보이지 않음
+    assert client.get("/projects", headers = friend).json() == {"projects": []}
+
+    token = invite_helper(cat["art_id"]).json()["invite_token"]
+    join_helper(token, friend)
+
+    #만든 사람은 최근 그림부터, 초대받은 사람은 참여한 그림만
+    assert client.get("/projects", headers = auth_header()).json() == {"projects": [dog, cat]}
+    assert client.get("/projects", headers = friend).json() == {"projects": [cat]}
+
+def test_get_projects_without_token():
+    assert client.get("/projects").status_code == 401

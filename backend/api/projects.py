@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
-from schemas.project import ProjectCreate, ArtResponse, ArtPatch, ArtGet, InviteResponse, InviteRequest
+from schemas.project import ProjectCreate, ArtResponse, ArtResponses, ArtPatch, ArtGet, InviteResponse, InviteRequest
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 import base64
 import jwt
 
@@ -132,7 +133,21 @@ def join_user(token:InviteRequest,
     #반환할 그림 정보 생성
     result = get_metadata(art_id = decoded["art_id"], session = session)
     return result
+
+@router.get("/projects", status_code = 200, response_model = ArtResponses)
+def get_projects(user:Participants = Depends(get_current_user), session:Session = Depends(get_db)):
+    #user가 진행 중인 art 목록 불러오기
+    stmt = select(Arts).join(ParticipantsArt, ParticipantsArt.art_id == Arts.art_id).where(ParticipantsArt.user_id == user.user_id).order_by(Arts.art_id.desc())
+    result = session.execute(stmt).scalars().all()
     
+    tmp = []
+    for art in result:
+        res = {"art_id": art.art_id, "title": art.title,
+        "width": art.width, "height": art.height,
+        "complete" : art.complete, "last_edit": art.last_edit}
+        tmp.append(res)
+        
+    return {"projects":tmp}
 @router.get("/projects/{art_id}", response_model = ArtResponse)
 def get_metadata(art_id: int,session:Session = Depends(get_db)):
     metadata = session.get(Arts, art_id)

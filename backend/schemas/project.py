@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from datetime import datetime
-from typing import Annotated, Optional, Dict
+from typing import Annotated, Optional, Dict, List
 
 #최초 Art 제작 요청 형식
 class ProjectCreate(BaseModel):
@@ -40,3 +40,6 @@ class InviteResponse(BaseModel):
 
 class InviteRequest(BaseModel):
     invite_token:str
+    
+class ArtResponses(BaseModel):
+    projects:List[ArtResponse]
