@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-4단계(이미지 변환)까지 완료·병합(PR #4 `4bf6ef4`). 5단계 진행 중(`feature/manage_project`, 5단계 항목 모두 구현, PR·병합 전): 그림 내용 조회 API와 가입 API(`POST /users`, `pwdlib` Argon2), 로그인 API(`POST /login`, `PyJWT`, `.env`의 `JWT_SECRET_KEY`), 현재 사용자 확인(`GET /users/me`, `api/auth.py`의 `get_current_user`) 완료(2026-12-12). 테스트는 `test_projects.py`·`test_users.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 40개 통과(2026-12-13)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+4단계(이미지 변환)까지 완료·병합(PR #4 `4bf6ef4`). 5단계 진행 중(`feature/manage_project`, 5단계 완료·병합(PR #5 `189c7cb`), 6단계 진행 중): 그림 내용 조회 API와 가입 API(`POST /users`, `pwdlib` Argon2), 로그인 API(`POST /login`, `PyJWT`, `.env`의 `JWT_SECRET_KEY`), 현재 사용자 확인(`GET /users/me`, `api/auth.py`의 `get_current_user`) 완료(2026-12-12). 테스트는 `test_projects.py`·`test_users.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 40개 통과(2026-12-13)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -118,6 +118,12 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - ③-3 완료(2026-12-13): `GET /projects` → `{"projects": [ArtResponse]}`, 내가 참여한 그림만 `art_id` 내림차순(join 한 번). 이어하기는 `/content` 재사용. 다음은 ③-4(권한 검사·나가기·참여자 0명 삭제).
 - 코드 위치: `api/auth.py`(`get_current_user`, `bearer`, `AUTH_TTL`, `INVITE_TTL`, `ALG`, `make_token`), `api/users.py`(가입·로그인·`/users/me`), `schemas/user.py`, `tests/test_users.py`(`test_projects.py`의 `client`·세션 재사용).
 - 정리 항목: `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수.
+
+### 6단계 실시간 협업 (2026-12-13 시작, `feature/web_socket`)
+
+- 순서: ① 연결 연습(완료) → ② 그림별 접속자 관리(완료, `api/ws.py`의 `ConnectionManager`, `/ws/projects/{art_id}`) → ③ 연결 시 로그인·참여자 확인(다음) → ④ 칠하기 전달(메모리, 전송 중 끊김 에러 처리 포함) → ⑤ DB 주기 저장 → 재시작 손실 확인 → Redis → ⑥ 채팅·캐릭터 이동.
+- ③ 완료: 토큰은 연결 후 첫 메시지로 받음, 실패 시 `1008` 종료, `check_access`를 `run_in_threadpool`로 실행, 입장 시 세션 닫기. `api/auth.py`의 `get_user_by_token` 분리. `tests/test_ws.py`는 `with TestClient(app)`로 루프 하나를 공유해야 함(안 그러면 멈춤). 전체 42개 통과. **다음**: ④ 칠하기 전달.
+- 이해 확인: `await`는 기다리는 동안 양보, 접속자마다 함수가 따로 실행되고 `manager`는 공유해야 함.
 
 ### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
 
