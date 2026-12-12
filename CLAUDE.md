@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-4단계(이미지 변환)까지 완료·병합(PR #4 `4bf6ef4`). 5단계 진행 중(`feature/manage_project`, ①②까지 커밋 완료): 그림 내용 조회 API와 가입 API(`POST /users`, `pwdlib` Argon2), 로그인 API(`POST /login`, `PyJWT`, `.env`의 `JWT_SECRET_KEY`), 현재 사용자 확인(`GET /users/me`, `api/auth.py`의 `get_current_user`) 완료(2026-12-12). 테스트는 `test_projects.py`·`test_users.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 38개 통과(2026-12-13)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+4단계(이미지 변환)까지 완료·병합(PR #4 `4bf6ef4`). 5단계 진행 중(`feature/manage_project`, ③-4의 권한 검사까지 완료, 남은 것은 나가기): 그림 내용 조회 API와 가입 API(`POST /users`, `pwdlib` Argon2), 로그인 API(`POST /login`, `PyJWT`, `.env`의 `JWT_SECRET_KEY`), 현재 사용자 확인(`GET /users/me`, `api/auth.py`의 `get_current_user`) 완료(2026-12-12). 테스트는 `test_projects.py`·`test_users.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 39개 통과(2026-12-13)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -113,7 +113,8 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - ② 이해 확인: 롤백 없이 commit 뒤 에러가 나면 데이터가 남음, 서명으로 위조를 알아챔, `Depends`의 용도(함수 실행 전 준비·결과 전달), 헤더는 클라이언트가 붙임.
 - ③ 세부 순서(2026-12-12 제안, 내일 "설명부터 이어서" 요청): ③-1 `POST /projects`에 `get_current_user`를 붙여 만든 사람을 `PARTICIPANTS_ART`에 같은 트랜잭션으로 저장(기존 그림 생성 테스트는 토큰을 보내도록 수정 필요) → ③-2 참여(공유 방법은 미정: 초대 코드·링크 등, 시작할 때 선택지 설명) → ③-3 내 그림 목록으로 이어하기 → ③-4 참여자만 조회·수정·삭제, 나가기, 참여자 0명이면 그림 삭제. 설명은 흐름 → 이번 범위 → 명세 순서.
 - ③-1 완료(2026-12-13): `POST /projects`는 로그인 필수이며 `ARTS`·`ART_CONTENT`·`PARTICIPANTS_ART`를 한 번에 commit. 테스트는 `test_projects.py`의 `auth_header()`로 가입·로그인. 다음은 ③-2(2026-12-13 결정: DB 변경 없는 **서명한 초대 토큰**. 발급 → 참여 순서로 구현).
-- ③-2 완료(2026-12-13): `POST /projects/{art_id}/invite`(참여자만, 아니면 403) → `invite_token`(`art_id`, `type: "invite"`, 24시간), `POST /projects/join`(본문 `invite_token`, 잘못된 토큰 400, 없는 그림 404, 이미 참여자여도 200) → `ArtResponse`. 이해 확인: 누구인지는 토큰에서 꺼냄, 참여 시 `type`·그림 존재 확인.
+- ③-2 완료(2026-12-13): `POST /projects/{art_id}/invite`(참여자만, 아니면 403) → `invite_token`(`art_id`, `type: "invite"`, 24시간), `POST /projects/join`(본문 `invite_token`, 잘못된 토큰 400, 없는 그림 404, 이미 참여자여도 200) → `ArtResponse`. 이해 확인: 누구인지는 토큰에서 꺼냄, 참여 시 `type`·그림 존재 확인, DB 최적화기가 `WHERE`로 먼저 거른 뒤 join.
+- ③-4 권한 검사 완료: `api/auth.py`의 `get_participant_art`(401 → 404 → 403, `Arts` 반환)를 `GET`·`PATCH`·`DELETE /projects/{art_id}`, `/content`, `/invite`에 적용. **다음**(2026-12-13 결정): `DELETE /projects/{art_id}`는 없애고, 사용자가 직접 누르는 "참여 그만두기" `DELETE /projects/{art_id}/participants/me`(204)만 둠. 참여자 0명이면 같은 트랜잭션으로 그림 삭제. 화면을 닫는 것은 DB를 바꾸지 않음. 초대 토큰은 전달되면 만료 전까지 막을 수 없음(감수하기로 함).
 - ③-3 완료(2026-12-13): `GET /projects` → `{"projects": [ArtResponse]}`, 내가 참여한 그림만 `art_id` 내림차순(join 한 번). 이어하기는 `/content` 재사용. 다음은 ③-4(권한 검사·나가기·참여자 0명 삭제).
 - 코드 위치: `api/auth.py`(`get_current_user`, `bearer`, `AUTH_TTL`, `INVITE_TTL`, `ALG`, `make_token`), `api/users.py`(가입·로그인·`/users/me`), `schemas/user.py`, `tests/test_users.py`(`test_projects.py`의 `client`·세션 재사용).
 - 정리 항목: `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수.

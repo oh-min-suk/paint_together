@@ -11,7 +11,7 @@ from api.upload import check_file
 from image.convert import convert_to_pixel
 from image.exception import ImageAreaError
 from db.color_util import get_base_color
-from api.auth import get_current_user, make_token, INVITE_TTL, ALG
+from api.auth import get_current_user, make_token, INVITE_TTL, ALG, get_participant_art
 from config.settings import JWT_SECRET_KEY
 
 #Arts와 연결된 API router
@@ -61,41 +61,26 @@ def init_grid(file:UploadFile = File(),
             "complete": arts.complete, "last_edit": arts.last_edit}
 
 @router.get("/projects/{art_id}/content", response_model = ArtGet)
-def get_art_content(art_id:int, session:Session = Depends(get_db)):
+def get_art_content(session:Session = Depends(get_db),
+                    art:Arts = Depends(get_participant_art)):
     #width, height, palette(전체 색) 추출
-    metadata = session.get(Arts, art_id)
-    
-    if metadata is None:
-        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
-    
-    width, height = metadata.width, metadata.height
+    width, height = art.width, art.height
     palette = get_base_color(session)
     
     #answer, painted 문자열 변환
-    content = session.get(ArtContent, art_id)
+    content = session.get(ArtContent, art.art_id)
     answer = base64.b64encode(content.answer).decode('utf-8')
     painted = base64.b64encode(content.painted).decode('utf-8')
     
-    return {"art_id":art_id, "width":width, "height":height,
+    return {"art_id":art.art_id, "width":width, "height":height,
             "palette": palette, "answer":answer, "painted":painted}
     
 
 @router.post("/projects/{art_id}/invite", response_model = InviteResponse)
-def invite_user(art_id:int, 
-                    session:Session = Depends(get_db),
-                    user:Participants = Depends(get_current_user)):
-    #작품 존재여부 확인
-    art = session.get(Arts,art_id)
-    if art is None:
-        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
-    
-    #사용자 권한 여부 확인
-    authority = session.get(ParticipantsArt, (user.user_id, art_id))
-    if authority is None:
-        raise HTTPException(status_code = 403, detail = f"{user.user_id} doesn't have authority")
-    
+def invite_user(session:Session = Depends(get_db),
+                art:Arts = Depends(get_participant_art)):
     #초대 토큰 생성
-    token = make_token(art_id, INVITE_TTL, "invite")
+    token = make_token(art.art_id, INVITE_TTL, "invite")
     
     return {"invite_token": token}
 
@@ -131,8 +116,10 @@ def join_user(token:InviteRequest,
         session.commit()
     
     #반환할 그림 정보 생성
-    result = get_metadata(art_id = decoded["art_id"], session = session)
-    return result
+    response = {"art_id": art.art_id, "title": art.title,
+        "width": art.width, "height": art.height,
+        "complete" : art.complete, "last_edit": art.last_edit}
+    return response
 
 @router.get("/projects", status_code = 200, response_model = ArtResponses)
 def get_projects(user:Participants = Depends(get_current_user), session:Session = Depends(get_db)):
@@ -148,43 +135,33 @@ def get_projects(user:Participants = Depends(get_current_user), session:Session 
         tmp.append(res)
         
     return {"projects":tmp}
+
 @router.get("/projects/{art_id}", response_model = ArtResponse)
-def get_metadata(art_id: int,session:Session = Depends(get_db)):
-    metadata = session.get(Arts, art_id)
-    #조회 실패
-    if(metadata is None):
-        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
-    #조회 성공
-    return {"art_id": metadata.art_id, "title": metadata.title,
-        "width": metadata.width, "height": metadata.height,
-        "complete" : metadata.complete, "last_edit": metadata.last_edit}
+def get_metadata(session:Session = Depends(get_db),
+                 art:Arts = Depends(get_participant_art)):
+    return {"art_id": art.art_id, "title": art.title,
+        "width": art.width, "height": art.height,
+        "complete" : art.complete, "last_edit": art.last_edit}
 
 @router.patch("/projects/{art_id}", response_model = ArtResponse)
-def update_metadata(art_id: int, change: ArtPatch, session:Session = Depends(get_db)):
-    metadata = session.get(Arts, art_id)
-    #조회 실패
-    if(metadata is None):
-        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
-    #조회 성공
+def update_metadata(change: ArtPatch,
+                    session:Session = Depends(get_db),
+                    art:Arts = Depends(get_participant_art)):
     #수정 사항 추출
     request = change.model_dump(exclude_unset=True)
     for feature, value in request.items():
-        setattr(metadata, feature, value)
+        setattr(art, feature, value)
 
     session.commit()
-    session.refresh(metadata)
+    session.refresh(art)
     
-    return {"art_id": metadata.art_id, "title": metadata.title,
-        "width": metadata.width, "height": metadata.height,
-        "complete" : metadata.complete, "last_edit": metadata.last_edit}
+    return {"art_id": art.art_id, "title": art.title,
+        "width": art.width, "height": art.height,
+        "complete" : art.complete, "last_edit": art.last_edit}
 
 @router.delete("/projects/{art_id}", status_code = 204)
-def delete_art(art_id:int, session:Session = Depends(get_db)):
-    target = session.get(Arts, art_id)
-    #조회 실패
-    if target is None:
-        raise HTTPException(status_code = 404, detail = f"art_id = {art_id} doesn't exist")
-    #조회 성공 시 삭제
-    session.delete(target)
+def delete_art(session:Session = Depends(get_db),
+               art:Arts = Depends(get_participant_art)):
+    session.delete(art)
     session.commit()
     

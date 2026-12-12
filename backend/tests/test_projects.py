@@ -84,7 +84,7 @@ def test_get_project_success():
     art_id = res.json()["art_id"]
     
     #크기 확인
-    res = client.get(f"projects/{art_id}/content")
+    res = client.get(f"projects/{art_id}/content", headers = auth_header())
     content = res.json()
     assert res.status_code == 200
     assert content["width"] == 40 and content["height"] == 30
@@ -102,12 +102,12 @@ def test_get_project_success():
 
 def test_get_content_fail():
     #빈 DB에서 조회
-    result = client.get("/projects/100/content")
+    result = client.get("/projects/100/content", headers = auth_header())
     assert result.status_code == 404
 
     #행 있는 DB에서 없는 id 조회
     art_id = request_helper("cat").json()["art_id"] + 100
-    result = client.get(f"/projects/{art_id}/content")
+    result = client.get(f"/projects/{art_id}/content", headers = auth_header())
     assert result.status_code == 404
 
 def test_create_project_saves_participant():
@@ -144,7 +144,7 @@ def test_get_art_id_success():
     response = request_helper("cat")
 
     art_id = response.json()["art_id"]
-    result = client.get(f"/projects/{art_id}")
+    result = client.get(f"/projects/{art_id}", headers = auth_header())
     assert result.status_code == 200
     
     result = result.json()
@@ -157,14 +157,14 @@ def test_get_art_id_success():
 def test_get_art_id_fail():
     #빈 DB에서 조회
     art_id = 100
-    result = client.get(f"/projects/{art_id}")
+    result = client.get(f"/projects/{art_id}", headers = auth_header())
     assert result.status_code == 404
     
     #행 있는 DB에서 조회
     response = request_helper("cat")
 
     art_id = response.json()["art_id"] + 100
-    result = client.get(f"/projects/{art_id}")
+    result = client.get(f"/projects/{art_id}", headers = auth_header())
     assert result.status_code == 404
     
 def test_patch_art_success():
@@ -178,22 +178,22 @@ def test_patch_art_success():
     fix_all = {"title": "title3", "complete": False}
     
     #complete 수정
-    patch_result = client.patch(f"/projects/{art_id}", json = fix_complete)
-    saved_result = client.get(f"/projects/{art_id}").json()
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_complete, headers = auth_header())
+    saved_result = client.get(f"/projects/{art_id}", headers = auth_header()).json()
     data["complete"] = True
     assert patch_result.status_code == 200
     assert saved_result == data
     
     #title 수정
-    patch_result = client.patch(f"/projects/{art_id}", json = fix_title)
-    saved_result = client.get(f"/projects/{art_id}").json()
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_title, headers = auth_header())
+    saved_result = client.get(f"/projects/{art_id}", headers = auth_header()).json()
     data["title"] = "title2"
     assert patch_result.status_code == 200
     assert saved_result == data
     
     #전부 수정
-    patch_result = client.patch(f"/projects/{art_id}", json = fix_all)
-    saved_result = client.get(f"/projects/{art_id}").json()
+    patch_result = client.patch(f"/projects/{art_id}", json = fix_all, headers = auth_header())
+    saved_result = client.get(f"/projects/{art_id}", headers = auth_header()).json()
     data["complete"] = False
     data["title"] = "title3"
     assert patch_result.status_code == 200
@@ -206,12 +206,12 @@ def test_patch_art_fail():
     
     #잘못된 id로 조회하는 경우
     fix_request = {}
-    fixed_data = client.patch(f"/projects/{art_id + 100}", json = fix_request)
+    fixed_data = client.patch(f"/projects/{art_id + 100}", json = fix_request, headers = auth_header())
     assert fixed_data.status_code == 404
     
     #수정 요청이 없는 경우
-    fixed_data = client.patch(f"/projects/{art_id}", json = fix_request)
-    saved_result = client.get(f"/projects/{art_id}").json()
+    fixed_data = client.patch(f"/projects/{art_id}", json = fix_request, headers = auth_header())
+    saved_result = client.get(f"/projects/{art_id}", headers = auth_header()).json()
     assert fixed_data.status_code == 200
     assert saved_result == data
 
@@ -224,13 +224,13 @@ def test_delete_art_success():
     art_id = data["art_id"]
     
     #삭제 후 결과 확인
-    delete_result = client.delete(f"/projects/{target_id}")
+    delete_result = client.delete(f"/projects/{target_id}", headers = auth_header())
     assert delete_result.status_code == 204
     
     #삭제 여부 및 보존 여부 확인
-    deleted_target = client.get(f"/projects/{target_id}")
+    deleted_target = client.get(f"/projects/{target_id}", headers = auth_header())
     assert deleted_target.status_code == 404
-    remain_target = client.get(f"/projects/{art_id}")
+    remain_target = client.get(f"/projects/{art_id}", headers = auth_header())
     assert remain_target.json() == data
 
 def test_delete_art_fail():
@@ -242,12 +242,12 @@ def test_delete_art_fail():
     art_id = data["art_id"]
     
     #없는 것 삭제 시도
-    delete_result = client.delete(f"/projects/{target_id + 100}")
+    delete_result = client.delete(f"/projects/{target_id + 100}", headers = auth_header())
     assert delete_result.status_code == 404
     
     #이미 삭제된 것 삭제 시도
-    delete_first = client.delete(f"/projects/{target_id}")
-    delete_twice = client.delete(f"/projects/{target_id}")
+    delete_first = client.delete(f"/projects/{target_id}", headers = auth_header())
+    delete_twice = client.delete(f"/projects/{target_id}", headers = auth_header())
     assert delete_first.status_code == 204
     assert delete_twice.status_code == 404
 
@@ -292,7 +292,7 @@ def test_join_fail():
     assert join_helper(login_token, friend).status_code == 400
 
     #삭제된 그림의 초대
-    client.delete(f"/projects/{art_id}")
+    client.delete(f"/projects/{art_id}", headers = auth_header())
     assert join_helper(token, friend).status_code == 404
 
 def test_invite_token_is_not_login_token():
@@ -324,3 +324,22 @@ def test_get_projects_only_mine():
 
 def test_get_projects_without_token():
     assert client.get("/projects").status_code == 401
+
+def test_art_requires_login_and_participation():
+    art_id = request_helper("cat").json()["art_id"]
+    stranger = auth_header("stranger")
+    calls = [("GET", f"/projects/{art_id}", None),
+             ("GET", f"/projects/{art_id}/content", None),
+             ("PATCH", f"/projects/{art_id}", {"title": "hacked"}),
+             ("DELETE", f"/projects/{art_id}", None)]
+
+    for method, url, body in calls:
+        #로그인 안 함, 참여자가 아님
+        assert client.request(method, url, json = body).status_code == 401
+        assert client.request(method, url, json = body, headers = stranger).status_code == 403
+
+    #거절된 요청은 아무것도 바꾸지 않아야 함
+    res = client.get(f"/projects/{art_id}", headers = auth_header())
+    assert res.status_code == 200
+    assert res.json()["title"] == "cat"
+
