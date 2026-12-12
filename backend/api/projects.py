@@ -159,9 +159,20 @@ def update_metadata(change: ArtPatch,
         "width": art.width, "height": art.height,
         "complete" : art.complete, "last_edit": art.last_edit}
 
-@router.delete("/projects/{art_id}", status_code = 204)
-def delete_art(session:Session = Depends(get_db),
+@router.delete("/projects/{art_id}/participants/me", status_code = 204)
+def leave_art(user:Participants = Depends(get_current_user),
+               session:Session = Depends(get_db),
                art:Arts = Depends(get_participant_art)):
-    session.delete(art)
-    session.commit()
+    #참가 중인 작품에서 본인 제거
+    link = session.get(ParticipantsArt, (user.user_id, art.art_id))
+    session.delete(link)
     
+    #작품 참가자가 없는지 확인
+    stmt = select(ParticipantsArt).where(ParticipantsArt.art_id == art.art_id)
+    remain = session.scalars(stmt).first()
+    
+    #참가자 없으면 작품도 제거
+    if remain is None:
+        session.delete(art)
+    
+    session.commit()

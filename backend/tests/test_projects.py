@@ -215,41 +215,43 @@ def test_patch_art_fail():
     assert fixed_data.status_code == 200
     assert saved_result == data
 
-def test_delete_art_success():
-    #2개의 데이터 생성
-    data = request_helper("cat").json()
-    target_id = data["art_id"]
-    
-    data = request_helper("dog").json()
-    art_id = data["art_id"]
-    
-    #삭제 후 결과 확인
-    delete_result = client.delete(f"/projects/{target_id}", headers = auth_header())
-    assert delete_result.status_code == 204
-    
-    #삭제 여부 및 보존 여부 확인
-    deleted_target = client.get(f"/projects/{target_id}", headers = auth_header())
-    assert deleted_target.status_code == 404
-    remain_target = client.get(f"/projects/{art_id}", headers = auth_header())
-    assert remain_target.json() == data
+def leave_helper(art_id:int, user_id:str = "tester"):
+    return client.delete(f"/projects/{art_id}/participants/me", headers = auth_header(user_id))
 
-def test_delete_art_fail():
-    #2개의 데이터 생성
-    data = request_helper("cat").json()
-    target_id = data["art_id"]
-    
-    data = request_helper("dog").json()
-    art_id = data["art_id"]
-    
-    #없는 것 삭제 시도
-    delete_result = client.delete(f"/projects/{target_id + 100}", headers = auth_header())
-    assert delete_result.status_code == 404
-    
-    #이미 삭제된 것 삭제 시도
-    delete_first = client.delete(f"/projects/{target_id}", headers = auth_header())
-    delete_twice = client.delete(f"/projects/{target_id}", headers = auth_header())
-    assert delete_first.status_code == 204
-    assert delete_twice.status_code == 404
+def test_leave_art_keeps_art_for_others():
+    art_id = request_helper("cat").json()["art_id"]
+    token = invite_helper(art_id).json()["invite_token"]
+    join_helper(token, auth_header("friend"))
+
+    assert leave_helper(art_id, "friend").status_code == 204
+
+    #나간 사람의 행만 사라지고 그림은 남음
+    with SessionLocal_test() as session:
+        assert session.get(ParticipantsArt, ("friend", art_id)) is None
+        assert session.get(ParticipantsArt, ("tester", art_id)) is not None
+        assert session.get(Arts, art_id) is not None
+    assert client.get(f"/projects/{art_id}", headers = auth_header("friend")).status_code == 403
+
+def test_leave_art_last_participant_deletes_art():
+    #그림 2개 중 하나만 나가기
+    target_id = request_helper("cat").json()["art_id"]
+    other = request_helper("dog").json()
+
+    assert leave_helper(target_id).status_code == 204
+
+    with SessionLocal_test() as session:
+        assert session.get(Arts, target_id) is None
+        assert session.get(ArtContent, target_id) is None
+        assert session.get(ArtContent, other["art_id"]) is not None
+    assert client.get("/projects", headers = auth_header()).json() == {"projects": [other]}
+
+def test_leave_art_fail():
+    art_id = request_helper("cat").json()["art_id"]
+
+    assert leave_helper(art_id + 100).status_code == 404
+    #삭제된 그림에서 다시 나가기
+    assert leave_helper(art_id).status_code == 204
+    assert leave_helper(art_id).status_code == 404
 
 def invite_helper(art_id:int, user_id:str = "tester"):
     return client.post(f"/projects/{art_id}/invite", headers = auth_header(user_id))
@@ -292,7 +294,7 @@ def test_join_fail():
     assert join_helper(login_token, friend).status_code == 400
 
     #삭제된 그림의 초대
-    client.delete(f"/projects/{art_id}", headers = auth_header())
+    leave_helper(art_id)
     assert join_helper(token, friend).status_code == 404
 
 def test_invite_token_is_not_login_token():
@@ -331,7 +333,7 @@ def test_art_requires_login_and_participation():
     calls = [("GET", f"/projects/{art_id}", None),
              ("GET", f"/projects/{art_id}/content", None),
              ("PATCH", f"/projects/{art_id}", {"title": "hacked"}),
-             ("DELETE", f"/projects/{art_id}", None)]
+             ("DELETE", f"/projects/{art_id}/participants/me", None)]
 
     for method, url, body in calls:
         #로그인 안 함, 참여자가 아님
