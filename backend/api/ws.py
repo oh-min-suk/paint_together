@@ -2,40 +2,81 @@ from fastapi import HTTPException, WebSocket, WebSocketDisconnect, APIRouter, De
 from fastapi.concurrency import run_in_threadpool
 from typing import Dict, Set
 from sqlalchemy.orm import Session
+import base64
 
 from api.auth import get_participant_art, get_user_by_token
 from db.session import get_db
+from db.models import Arts, ArtContent
+from schemas.ws import PaintMessage
+from db.color_util import get_base_color
+from db.session import SessionLocal
 router = APIRouter()
 
 class ConnectionManager():
     def __init__(self):
         self.rooms:Dict[int,Set[WebSocket]] = {}
+        self.canvases:Dict[int,bytearray] = {}
 
     #연결 수락 후 room에 추가
-    async def connect(self, art_id, websocket):
+    async def connect(self, art_id, websocket, painted):
         if art_id not in self.rooms:
+            #방 생성
             self.rooms[art_id] = {websocket}
+            self.canvases[art_id] = bytearray(painted)
         else:
+            #방에 추가
             self.rooms[art_id].add(websocket)
         
+        #이미지 최신본 전달
+        await self.send_canvas(art_id, websocket)
+        
+        #방 참가자 수 전달
         cnt = len(self.rooms[art_id])
-        await self.broadcast(art_id,f"참가자 {cnt}명")
+        message = {"type":"count", "content":cnt}
+        await self.broadcast(art_id, message)
     
     #방에서 제거, 빈 방은 삭제
     async def disconnect(self, art_id, websocket):
+        #특정 참가자 제거
         room = self.rooms[art_id]
         room.discard(websocket)
         
+        #방 참가자 수 전달
         cnt = len(self.rooms[art_id])
-        await self.broadcast(art_id,f"참가자 {cnt}명")
+        message = {"type":"count", "content":cnt}
+        await self.broadcast(art_id,message)
         
+        #방제거
         if len(room) == 0:
             self.rooms.pop(art_id,None)
+            await self.save_canvas(art_id)
+            self.canvases.pop(art_id,None)
     
+    #DB에 canvas 저장
+    async def save_canvas(self, art_id):
+        result = bytes(self.canvases[art_id])
+        session = SessionLocal()
+        target = session.get(ArtContent, art_id)
+        setattr(target, "painted", result)
+        session.commit()
+        session.close()
+            
     #방의 모든 참가자들에게 전송
     async def broadcast(self, art_id, message):
         for member in self.rooms[art_id]:
-            await member.send_text(message) 
+            await member.send_json(message) 
+
+    async def send_canvas(self, art_id, websocket):
+        canvas = bytes(self.canvases[art_id])
+        canvas = base64.b64encode(canvas).decode('utf-8')
+        message = {"type":"canvas", "content":canvas}
+        await websocket.send_json(message)
+    
+    async def paint(self, art_id, x, y, width, color):
+        loc = y*width + x
+        canvas = self.canvases[art_id]
+        canvas[loc] = color
+        
 
 manager = ConnectionManager()
 
@@ -47,7 +88,7 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
     #사용자 인증 여부, 작품 참가 여부 확인
     try:
         token = await websocket.receive_text()
-        await run_in_threadpool(check_access, token, art_id, session)
+        width, height, colors, painted = await run_in_threadpool(check_access, token, art_id, session)
     except HTTPException:
         await websocket.close(code=1008)
         return
@@ -56,18 +97,52 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
     
     #인증 통과하면 room에 추가
     session.close()
-    await manager.connect(art_id, websocket)
+    await manager.connect(art_id, websocket, painted)
     
     #사용자마다 broadcast 가능
     while True:
         try:
-            text = await websocket.receive_text()
-            await manager.broadcast(art_id, text)          
+            #수신 후 검증
+            msg = await websocket.receive_json()
+            msg = verify_msg(msg, width, height, colors).model_dump()
+            
+            #paint 수행 후 전달
+            content = msg["content"]
+            x,y,color = content["x"], content["y"], content["color"]
+            await manager.paint(art_id, x, y, width, color)
+            await manager.broadcast(art_id, msg)
+        except ValueError:
+            message = {"type":"error", "content":"invalid message"}
+            await websocket.send_json(message)
         except WebSocketDisconnect:
             await manager.disconnect(art_id, websocket)
             break
 
-#인증된 사용자인지 확인
+#인증된 사용자인지 확인, height, width, 색상 정보 추출
 def check_access(token, art_id, session):
     user = get_user_by_token(token, session)
     get_participant_art(art_id, user, session)
+    
+    #인증 완료면 초기 메타데이터 읽어오기
+    metadata = session.get(Arts, art_id)
+    color_table = get_base_color(session)
+    painted = session.get(ArtContent, art_id).painted
+    return metadata.width, metadata.height, color_table, painted
+
+#색 변경 정보 검증
+def verify_msg(msg, width, height, colors):
+    #형식 검증
+    msg = PaintMessage.model_validate(msg)
+    content = msg.content
+    #범위검증
+    if not((0 <= content.x < width) and (0 <= content.y < height)):
+        raise ValueError
+    
+    if content.color not in colors.keys():
+        if content.color != 0:
+            raise ValueError
+    
+    return msg
+        
+    
+    

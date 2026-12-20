@@ -1,8 +1,16 @@
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from api.api import app
-from tests.test_projects import client, set_test_db, request_helper, auth_header
+from tests.test_projects import client, set_test_db, request_helper, auth_header, SessionLocal_test
 import pytest
+import base64
+from db.color_seed import seed_colors
+
+#입장하면 가장 먼저 오는 canvas를 bytes로 꺼냄
+def receive_canvas(ws):
+    message = ws.receive_json()
+    assert message["type"] == "canvas"
+    return base64.b64decode(message["content"])
 
 def get_token(user_id:str = "tester"):
     return auth_header(user_id)["Authorization"].removeprefix("Bearer ")
@@ -13,26 +21,39 @@ def ws_client():
     with TestClient(app) as shared:
         yield shared
 
+#저장할 때 직접 만드는 세션은 dependency_overrides가 안 먹히므로 교체 (개발 DB 보호)
+@pytest.fixture(autouse = True)
+def set_ws_session(monkeypatch):
+    monkeypatch.setattr("api.ws.SessionLocal", SessionLocal_test)
+
+#테스트 DB의 COLOR는 비어 있으므로 api.ws가 쓰는 이름도 교체
+@pytest.fixture(autouse = True)
+def set_ws_colors(monkeypatch):
+    monkeypatch.setattr("api.ws.get_base_color", lambda session: seed_colors)
+
 def test_join_room_and_broadcast(ws_client):
     art_id = request_helper("cat").json()["art_id"]
 
     #같은 사용자가 탭 2개로 접속한 상황
     with ws_client.websocket_connect(f"/ws/projects/{art_id}") as first:
         first.send_text(get_token())
-        assert first.receive_text() == "참가자 1명"
+        assert receive_canvas(first) == bytes(1200)
+        assert first.receive_json() == {"type": "count", "content": 1}
 
         with ws_client.websocket_connect(f"/ws/projects/{art_id}") as second:
             second.send_text(get_token())
-            assert first.receive_text() == "참가자 2명"
-            assert second.receive_text() == "참가자 2명"
+            assert receive_canvas(second) == bytes(1200)
+            assert first.receive_json() == {"type": "count", "content": 2}
+            assert second.receive_json() == {"type": "count", "content": 2}
 
             #한 명이 보내면 둘 다 받음
-            second.send_text("hi")
-            assert first.receive_text() == "hi"
-            assert second.receive_text() == "hi"
+            paint = {"type": "paint", "content": {"x": 3, "y": 2, "color": 5}}
+            second.send_json(paint)
+            assert first.receive_json() == paint
+            assert second.receive_json() == paint
 
         #나가면 남은 사람에게 알림
-        assert first.receive_text() == "참가자 1명"
+        assert first.receive_json() == {"type": "count", "content": 1}
 
 def test_join_room_rejected(ws_client):
     art_id = request_helper("cat").json()["art_id"]
@@ -49,3 +70,68 @@ def test_join_room_rejected(ws_client):
             with pytest.raises(WebSocketDisconnect) as closed:
                 ws.receive_text()
             assert closed.value.code == 1008
+
+def test_paint_validation(ws_client):
+    #400x300 영역 -> 40x30칸
+    art_id = request_helper("cat").json()["art_id"]
+    content = {"x": 3, "y": 2, "color": 5}
+    paint = {"type": "paint", "content": content}
+    error = {"type": "error", "content": "invalid message"}
+
+    def paint_with(**change):
+        return {"type": "paint", "content": {**content, **change}}
+
+    wrong_messages = [paint_with(x = 40), paint_with(y = 30), paint_with(x = -1),
+                      paint_with(color = 99), {**paint, "type": "count"},
+                      {"type": "paint"}, {"type": "paint", "content": {"x": 3}},
+                      {"type": "paint", **content}, [1, 2]]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        ws.receive_json()
+
+        for wrong in wrong_messages:
+            ws.send_json(wrong)
+            assert ws.receive_json() == error
+
+        #JSON이 아닌 문자열
+        ws.send_text("abc")
+        assert ws.receive_json() == error
+
+        #에러 뒤에도 연결이 유지되고, 지우기(0)와 마지막 칸은 허용
+        for valid in [paint_with(color = 0), paint_with(x = 39, y = 29)]:
+            ws.send_json(valid)
+            assert ws.receive_json() == valid
+
+        #모르는 필드는 바깥과 안쪽 모두 전달되지 않음
+        ws.send_json({**paint_with(extra = 1), "hack": 1})
+        assert ws.receive_json() == paint
+
+def test_canvas_kept_and_saved(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    url = f"/ws/projects/{art_id}"
+    #40x30칸에서 (3, 2)만 5번 색
+    expected = bytearray(1200)
+    expected[2*40 + 3] = 5
+
+    with ws_client.websocket_connect(url) as first:
+        first.send_text(get_token())
+        receive_canvas(first)
+        first.receive_json()
+        first.send_json({"type": "paint", "content": {"x": 3, "y": 2, "color": 5}})
+        first.receive_json()
+
+        #나중에 들어온 사람은 칠해진 상태를 받음
+        with ws_client.websocket_connect(url) as second:
+            second.send_text(get_token())
+            assert receive_canvas(second) == expected
+
+    #모두 나가면 DB에 저장
+    saved = client.get(f"/projects/{art_id}/content", headers = auth_header()).json()["painted"]
+    assert base64.b64decode(saved) == expected
+
+    #다시 들어와도 유지
+    with ws_client.websocket_connect(url) as again:
+        again.send_text(get_token())
+        assert receive_canvas(again) == expected
