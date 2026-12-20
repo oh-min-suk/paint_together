@@ -4,6 +4,8 @@ from api.api import app
 from tests.test_projects import client, set_test_db, request_helper, auth_header, SessionLocal_test
 import pytest
 import base64
+import asyncio
+from api.ws import ConnectionManager
 from db.color_seed import seed_colors
 
 #입장하면 가장 먼저 오는 canvas를 bytes로 꺼냄
@@ -135,3 +137,67 @@ def test_canvas_kept_and_saved(ws_client):
     with ws_client.websocket_connect(url) as again:
         again.send_text(get_token())
         assert receive_canvas(again) == expected
+
+#실제 연결 대신 쓰는 가짜 접속자: 받은 메시지를 모으고, 보낼 때 할 일(on_send)을 지정할 수 있음
+class FakeMember:
+    def __init__(self, on_send = None):
+        self.received = []
+        self.on_send = on_send
+
+    async def send_json(self, message):
+        if self.on_send is not None:
+            await self.on_send()
+        self.received.append(message)
+
+def test_broadcast_skips_broken_member():
+    manager = ConnectionManager()
+    first, last = FakeMember(), FakeMember()
+
+    #보내는 순간 끊긴 연결, 이미 닫힌 연결
+    async def disconnected():
+        raise WebSocketDisconnect(code = 1006)
+    async def closed():
+        raise RuntimeError("closed")
+
+    manager.rooms[1] = {first, FakeMember(disconnected), FakeMember(closed), last}
+    asyncio.run(manager.broadcast(1, {"type": "count", "content": 4}))
+
+    #실패한 사람이 있어도 나머지는 모두 받음
+    assert first.received == [{"type": "count", "content": 4}]
+    assert last.received == [{"type": "count", "content": 4}]
+
+def test_broadcast_while_someone_joins():
+    manager = ConnectionManager()
+    newcomer = FakeMember()
+
+    #보내는 도중 새 사람이 방에 들어옴
+    async def join():
+        manager.rooms[1].add(newcomer)
+
+    member = FakeMember(join)
+    manager.rooms[1] = {member}
+    asyncio.run(manager.broadcast(1, {"type": "count", "content": 1}))
+
+    assert len(member.received) == 1
+    assert manager.rooms[1] == {member, newcomer}
+
+def test_last_two_leave_together(monkeypatch):
+    manager = ConnectionManager()
+    saved = []
+
+    async def fake_save(art_id):
+        saved.append(bytes(manager.canvases[art_id]))
+    monkeypatch.setattr(manager, "save_canvas", fake_save)
+
+    #A가 나가며 B에게 알림을 보내는 도중, B도 나감
+    async def leave_b():
+        await manager.disconnect(1, b)
+
+    a, b = FakeMember(), FakeMember(leave_b)
+    manager.rooms[1] = {a, b}
+    manager.canvases[1] = bytearray(b"\x05")
+    asyncio.run(manager.disconnect(1, a))
+
+    #에러 없이 한 번만 저장되고 방과 보관본은 정리됨
+    assert saved == [b"\x05"]
+    assert manager.rooms == {} and manager.canvases == {}

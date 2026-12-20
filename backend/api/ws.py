@@ -41,16 +41,17 @@ class ConnectionManager():
         room = self.rooms[art_id]
         room.discard(websocket)
         
-        #방 참가자 수 전달
-        cnt = len(self.rooms[art_id])
-        message = {"type":"count", "content":cnt}
-        await self.broadcast(art_id,message)
-        
-        #방제거
+        #방제거 시 작업물 저장 후 제거
         if len(room) == 0:
             self.rooms.pop(art_id,None)
             await self.save_canvas(art_id)
             self.canvases.pop(art_id,None)
+            return
+        
+        #방 참가자 수 전달
+        cnt = len(self.rooms[art_id])
+        message = {"type":"count", "content":cnt}
+        await self.broadcast(art_id,message)
     
     #DB에 canvas 저장
     async def save_canvas(self, art_id):
@@ -63,15 +64,24 @@ class ConnectionManager():
             
     #방의 모든 참가자들에게 전송
     async def broadcast(self, art_id, message):
-        for member in self.rooms[art_id]:
-            await member.send_json(message) 
+        #보내는 도중 참가자 늘면 오류 생겨서 복사된 것 씀
+        room = self.rooms[art_id].copy()
+        for member in room:
+            try:
+                await member.send_json(message) 
+            except WebSocketDisconnect:
+                continue
+            except RuntimeError:
+                continue
 
+    #최신 작업물 사용자에게 전달
     async def send_canvas(self, art_id, websocket):
         canvas = bytes(self.canvases[art_id])
         canvas = base64.b64encode(canvas).decode('utf-8')
         message = {"type":"canvas", "content":canvas}
         await websocket.send_json(message)
     
+    #색칠하기
     async def paint(self, art_id, x, y, width, color):
         loc = y*width + x
         canvas = self.canvases[art_id]
