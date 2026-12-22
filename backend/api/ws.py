@@ -14,6 +14,8 @@ from db.color_util import get_base_color
 from db.session import SessionLocal
 
 SAVE_INTERVAL = 5
+SYNC_INTERVAL = 300
+
 router = APIRouter()
 
 class ConnectionManager():
@@ -100,13 +102,39 @@ class ConnectionManager():
         message = {"type":"canvas", "content":canvas}
         await websocket.send_json(message)
     
+    #작품 참여자들 간의 작업물 버전 동기화
+    async def sync_all(self):
+        sync_list = list(self.rooms.keys())
+        for art_id in sync_list:
+            try:
+                room = list(self.rooms[art_id])
+            except KeyError:
+                continue
+                
+            for websocket in room:
+                try:
+                    await self.send_canvas(art_id, websocket)
+                except KeyError:
+                    break
+                except WebSocketDisconnect:
+                    continue
+                except RuntimeError:
+                    continue
+    
+    #주기적으로 동기화
+    async def sync_loop(self):
+        while True:
+            await asyncio.sleep(SYNC_INTERVAL)
+            await self.sync_all()
+        
     #색칠하기
     async def paint(self, art_id, x, y, width, color):
         loc = y * width + x
         canvas = self.canvases[art_id]
         canvas[loc] = color
         self.changed.add(art_id)
-        
+    
+    #작품에서 제외된 사용자 내보내기
     async def kick(self, art_id, user_id):
         #이미 삭제된 방에서 내보내려는 경우
         if art_id not in self.rooms.keys():
@@ -122,7 +150,7 @@ class ConnectionManager():
                 continue
             except RuntimeError:
                 continue
-
+    #저장
 def save_canvas(art_id, result):
     session = SessionLocal()
     paint = session.get(ArtContent, art_id)

@@ -362,3 +362,57 @@ def test_saved_periodically_while_connected(fast_save, ws_client):
         assert base64.b64decode(content["painted"]) == expected
         meta = client.get(f"/projects/{art_id}", headers = auth_header()).json()
         assert meta["last_edit"] is not None
+
+@pytest.fixture
+def fast_sync(monkeypatch):
+    monkeypatch.setattr("api.ws.SYNC_INTERVAL", 0.1)
+
+def test_canvas_resent_periodically(fast_sync, ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    expected = bytearray(1200)
+    expected[2*40 + 3] = 5
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        ws.send_json({"type": "paint", "content": {"x": 3, "y": 2, "color": 5}})
+
+        #count·paint 사이에 주기 canvas가 끼어들 수 있으므로, 칠한 칸이 담긴 canvas가 올 때까지 읽음
+        for _ in range(20):
+            message = ws.receive_json()
+            if message["type"] == "canvas" and base64.b64decode(message["content"]) == expected:
+                break
+        else:
+            pytest.fail("주기 canvas가 오지 않음")
+
+def test_sync_when_room_disappears():
+    manager = ConnectionManager()
+
+    #첫 방에 보내는 동안 두 번째 방이 비어 정리됨
+    async def remove_second_room():
+        manager.rooms.pop(2, None)
+        manager.canvases.pop(2, None)
+
+    first = FakeMember(remove_second_room)
+    manager.rooms[1] = {first: "A"}
+    manager.rooms[2] = {FakeMember(): "B"}
+    manager.canvases[1] = bytearray(1)
+    manager.canvases[2] = bytearray(1)
+
+    #에러 없이 끝나야 함
+    asyncio.run(manager.sync_all())
+    assert first.received[0]["type"] == "canvas"
+
+def test_sync_when_own_room_disappears():
+    manager = ConnectionManager()
+
+    #같은 방의 첫 사람에게 보내는 동안 그 방이 정리됨
+    async def remove_room():
+        manager.rooms.pop(1, None)
+        manager.canvases.pop(1, None)
+
+    manager.rooms[1] = {FakeMember(remove_room): "A", FakeMember(): "B"}
+    manager.canvases[1] = bytearray(1)
+
+    #에러 없이 끝나야 함
+    asyncio.run(manager.sync_all())

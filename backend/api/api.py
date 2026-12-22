@@ -8,20 +8,30 @@ from api.ws import router as web_router
 from api.ws import manager
 
 
+#서버 시작 및 종료 시 실행할 것 지정
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     #서버 시작 시
     save_routine = asyncio.create_task(manager.save_loop())
+    sync_routine = asyncio.create_task(manager.sync_loop())
     yield 
     #서버 종료 시
+    #저장 루프 종료 후 최종 저장
     save_routine.cancel()
     try:
         await save_routine
     except asyncio.CancelledError:
-        print("cancel success")
+        print("cancel save success")
     finally:
         await manager.save_all()
         print("save success")
+    
+    #동기화 루프 종료
+    sync_routine.cancel()
+    try:
+        await sync_routine
+    except asyncio.CancelledError:
+        print("cancel sync success")
 
 app = FastAPI(lifespan = lifespan)
 
