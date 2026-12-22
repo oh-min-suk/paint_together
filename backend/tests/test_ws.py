@@ -225,6 +225,11 @@ def test_last_participant_leaves_while_connected(ws_client):
         left = client.delete(f"/projects/{art_id}/participants/me", headers = auth_header())
         assert left.status_code == 204
 
+        #서버가 연결을 닫음
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == 1008
+
     #연결이 끝나 방이 비어도 서버 에러 없이 정리됨
     assert art_id not in api.ws.manager.rooms
     assert art_id not in api.ws.manager.canvases
@@ -269,3 +274,33 @@ def test_kick_while_someone_joins():
 
     assert target.close_code == 1008
     assert newcomer.close_code is None
+
+def test_member_leaves_while_connected(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    #friend를 초대해 참여시킴
+    invite = client.post(f"/projects/{art_id}/invite", headers = auth_header()).json()["invite_token"]
+    joined = client.post("/projects/join", json = {"invite_token": invite}, headers = auth_header("friend"))
+    assert joined.status_code == 200
+    url = f"/ws/projects/{art_id}"
+
+    with ws_client.websocket_connect(url) as owner:
+        owner.send_text(get_token())
+        receive_canvas(owner)
+        owner.receive_json()
+
+        with ws_client.websocket_connect(url) as friend:
+            friend.send_text(get_token("friend"))
+            receive_canvas(friend)
+            friend.receive_json()
+            owner.receive_json()
+
+            #friend가 접속한 채로 참여 그만두기 -> friend만 닫힘
+            left = client.delete(f"/projects/{art_id}/participants/me", headers = auth_header("friend"))
+            assert left.status_code == 204
+            with pytest.raises(WebSocketDisconnect) as closed:
+                friend.receive_json()
+            assert closed.value.code == 1008
+
+        #남은 사람에게 인원 알림, 그림은 남아 있음
+        assert owner.receive_json() == {"type": "count", "content": 1}
+        assert client.get(f"/projects/{art_id}", headers = auth_header()).status_code == 200
