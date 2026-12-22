@@ -6,6 +6,7 @@ import pytest
 import base64
 import asyncio
 from api.ws import ConnectionManager
+import api.ws
 from db.color_seed import seed_colors
 
 #입장하면 가장 먼저 오는 canvas를 bytes로 꺼냄
@@ -201,3 +202,21 @@ def test_last_two_leave_together(monkeypatch):
     #에러 없이 한 번만 저장되고 방과 보관본은 정리됨
     assert saved == [b"\x05"]
     assert manager.rooms == {} and manager.canvases == {}
+
+def test_last_participant_leaves_while_connected(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        ws.receive_json()
+        ws.send_json({"type": "paint", "content": {"x": 3, "y": 2, "color": 5}})
+        ws.receive_json()
+
+        #접속한 채로 참여 그만두기 -> 마지막 참여자라 그림이 삭제됨
+        left = client.delete(f"/projects/{art_id}/participants/me", headers = auth_header())
+        assert left.status_code == 204
+
+    #연결이 끝나 방이 비어도 서버 에러 없이 정리됨
+    assert art_id not in api.ws.manager.rooms
+    assert art_id not in api.ws.manager.canvases

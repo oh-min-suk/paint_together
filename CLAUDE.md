@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-5단계까지 완료·병합(PR #5 `189c7cb`). 6단계 진행 중(`feature/web_socket`, ③ 로그인·참여자 확인까지 커밋 완료, ④ 칠하기 전달 중 4-3 작성 중). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 42개 통과(2026-12-13)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+5단계까지 완료·병합(PR #5 `189c7cb`). 6단계 진행 중(`feature/web_socket`, ④ 칠하기 전달 중 4-4a까지 커밋 `19ac742`, 다음은 4-4b). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 47개 통과(2026-12-20)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -121,15 +121,14 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 
 ### 6단계 실시간 협업 (2026-12-13 시작, `feature/web_socket`)
 
-- 순서: ① 연결 연습(완료) → ② 그림별 접속자 관리(완료, `api/ws.py`의 `ConnectionManager`, `/ws/projects/{art_id}`) → ③ 연결 시 로그인·참여자 확인(다음) → ④ 칠하기 전달(메모리, 전송 중 끊김 에러 처리 포함) → ⑤ DB 주기 저장 → 재시작 손실 확인 → Redis → ⑥ 채팅·캐릭터 이동.
-- ③ 완료: 토큰은 연결 후 첫 메시지로 받음, 실패 시 `1008` 종료, `check_access`를 `run_in_threadpool`로 실행, 입장 시 세션 닫기. `api/auth.py`의 `get_user_by_token` 분리. `tests/test_ws.py`는 `with TestClient(app)`로 루프 하나를 공유해야 함(안 그러면 멈춤). 전체 42개 통과. **다음**: ④ 칠하기 전달.
-- ③ 이해 확인: 직접 호출하는 함수에는 `Depends`가 채워지지 않음, 서버가 닫아도 클라이언트는 `receive`해야 알 수 있음, `with TestClient`는 이벤트 루프를 재사용(`fastapi.testclient`는 starlette의 것). **미답변 질문**: 입장 뒤 `session.close()`를 안 하면 사람이 많아질 때 생기는 문제(DB 연결 풀 고갈).
-- **다음 세션**: 위 질문부터 → ④ 설명(흐름 → 범위 → 명세). ④에서 다룰 것: 메시지 형식(JSON, 칠하기/인원 알림 구분), 칸 위치·색 번호 검증, 동시 수정, 전송 중 끊긴 연결 에러 처리, 접속 중 "참여 그만두기"한 사람의 연결.
-- ④ 진행(`feature/web_socket`): 4-1·4-2 작성 완료. 메시지는 `{"type", "content"}`로 통일(2026-12-19): `paint`(content=`x`·`y`·`color`, 0=지우기), `count`, `error`. 모델은 `schemas/ws.py`. 다음은 4-3(메모리에 칠한 상태 보관) → 4-4(끊긴 연결 처리).
-- 동기화(2026-12-19 사용자 제안): 입장 시 `canvas` 전송 + 이후 `paint` 반영이 기본. 어긋남 보완용으로 약 5분(상수)마다 방 전체에 `canvas` 전송을 ⑤의 DB 주기 저장과 함께 구현.
-- **다음 세션**: 4-3 이어서(`api/ws.py` 작성 중, 미커밋). 명세: `canvases`(`art_id`→`bytearray`, 보관본이 없을 때만 생성, 방이 비어도 유지), 한 연결에 `{"type":"canvas","content":base64}`를 보내는 메서드, 한 칸 칠하기 메서드, `check_access`가 `painted` 반환, 검증 후 `y×width+x` 수정 → 전달. 확인 후 `test_ws.py`는 Claude가 수정(`canvas`가 먼저 도착). 4-1~4-3은 함께 커밋. 중첩 `paint` 형식 테스트는 PostgreSQL로 아직 미확인(가짜 세션 확인만).
-- ④ 이해 확인: 지역 변수는 접속마다 따로 유지되고 칠한 상태는 공유해야 함, Pydantic은 모르는 필드를 버림, `bytes`는 수정 불가·`bytearray`는 가능, `/content`만으로는 저장 주기 사이의 칠이 빠짐.
-- 이해 확인: `await`는 기다리는 동안 양보, 접속자마다 함수가 따로 실행되고 `manager`는 공유해야 함.
+- 순서: ① 연결 연습(완료) → ② 그림별 접속자 관리(완료, `api/ws.py`의 `ConnectionManager`, `/ws/projects/{art_id}`) → ③ 연결 시 로그인·참여자 확인(완료) → ④ 칠하기 전달(메모리, 전송 중 끊김 에러 처리 포함) → ⑤ DB 주기 저장 → 재시작 손실 확인 → Redis → ⑥ 채팅·캐릭터 이동.
+- ③ 완료: 토큰은 연결 후 첫 메시지로 받음, 실패 시 `1008` 종료, `check_access`를 `run_in_threadpool`로 실행, 입장 시 세션 닫기(안 닫으면 연결 풀 고갈). `api/auth.py`의 `get_user_by_token` 분리. `tests/test_ws.py`는 `with TestClient(app)`로 루프 하나를 공유해야 함(안 그러면 멈춤).
+- 메시지는 `{"type", "content"}`로 통일(2026-12-19): `paint`(content=`x`·`y`·`color`, 0=지우기), `count`, `canvas`(base64), `error`. 모델은 `schemas/ws.py`.
+- 4-1~4-3 완료(커밋 `b650b8c`): 검증(범위·색 번호, 실패 시 `error` 전송 후 연결 유지), `canvases`(`art_id`→`bytearray`)에 보관, 입장 시 `canvas` 먼저 전송 후 `count`, 방이 비면 `save_canvas`로 DB 저장 후 보관본 삭제. 테스트는 `api.ws.SessionLocal`을 테스트용으로 교체(직접 만드는 세션은 `dependency_overrides`가 안 먹힘).
+- 4-4a 완료(커밋 `19ac742`, 47개 통과): `broadcast`는 방의 복사본을 돌고 `WebSocketDisconnect`·`RuntimeError`(이미 닫힌 연결의 `WebSocketDisconnected`)를 건너뜀, `disconnect`는 "비었는지 확인 → 정리하고 return" 후에만 인원 알림(확인과 정리 사이에 `await` 없음). 테스트는 `FakeMember`로 끊긴 연결·도중 입장·동시 퇴장을 재현.
+- 동기화(2026-12-19 사용자 제안): 약 5분(상수)마다 방 전체에 `canvas` 전송을 ⑤의 DB 주기 저장과 함께 구현.
+- **다음 세션**: 4-4b(접속 중 "참여 그만두기"를 한 사람의 연결, 마지막 참여자면 그림이 삭제되어 저장 대상이 없어짐) 흐름부터 설명 → ⑤.
+- 이해 확인: 지역 변수는 접속마다 따로, 칠한 상태는 `manager`에서 공유, `await`는 기다리는 동안 양보, Pydantic은 모르는 필드를 버림, `bytes`는 수정 불가·`bytearray`는 가능, `async def`는 `await` 없이 부르면 실행되지 않음(`never awaited` 경고는 버그), `copy()`는 상자만 복사하고 연결 객체는 같음, 확인과 정리 사이에 `await`가 있으면 다른 함수가 끼어듦.
 
 ### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
 

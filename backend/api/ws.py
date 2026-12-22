@@ -58,8 +58,9 @@ class ConnectionManager():
         result = bytes(self.canvases[art_id])
         session = SessionLocal()
         target = session.get(ArtContent, art_id)
-        setattr(target, "painted", result)
-        session.commit()
+        if target is not None:
+            setattr(target, "painted", result)
+            session.commit()
         session.close()
             
     #방의 모든 참가자들에게 전송
