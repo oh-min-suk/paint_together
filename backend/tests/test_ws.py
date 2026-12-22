@@ -196,7 +196,7 @@ def test_last_two_leave_together(monkeypatch):
 
     async def fake_save(art_id):
         saved.append(bytes(manager.canvases[art_id]))
-    monkeypatch.setattr(manager, "save_canvas", fake_save)
+    monkeypatch.setattr(manager, "save", fake_save)
 
     #A가 나가며 B에게 알림을 보내는 도중, B도 나감
     async def leave_b():
@@ -304,3 +304,36 @@ def test_member_leaves_while_connected(ws_client):
         #남은 사람에게 인원 알림, 그림은 남아 있음
         assert owner.receive_json() == {"type": "count", "content": 1}
         assert client.get(f"/projects/{art_id}", headers = auth_header()).status_code == 200
+
+def test_paint_during_save_stays_changed(monkeypatch):
+    manager = ConnectionManager()
+    manager.canvases[1] = bytearray(4)
+    manager.changed.add(1)
+    saved = []
+
+    #DB에 저장하는 동안 다른 사람이 칠함
+    async def fake_run(func, art_id, data):
+        saved.append(data)
+        await manager.paint(1, 0, 0, 2, 5)
+    monkeypatch.setattr("api.ws.run_in_threadpool", fake_run)
+    asyncio.run(manager.save(1))
+
+    #저장한 것은 칠하기 전 상태이므로, 다음 저장 대상에 남아 있어야 함
+    assert saved == [bytes(4)]
+    assert 1 in manager.changed
+
+def test_rejoin_during_last_save(monkeypatch):
+    manager = ConnectionManager()
+    leaving, newcomer = FakeMember(), FakeMember()
+    manager.rooms[1] = {leaving: "A"}
+    manager.canvases[1] = bytearray(b"\x05")
+
+    #마지막 사람이 나가며 저장하는 동안 새 사람이 들어옴
+    async def fake_run(func, art_id, data):
+        manager.rooms[1][newcomer] = "B"
+    monkeypatch.setattr("api.ws.run_in_threadpool", fake_run)
+    asyncio.run(manager.disconnect(1, leaving))
+
+    #방과 보관본이 그대로 남음
+    assert set(manager.rooms[1]) == {newcomer}
+    assert manager.canvases[1] == bytearray(b"\x05")

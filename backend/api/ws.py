@@ -3,6 +3,7 @@ from fastapi.concurrency import run_in_threadpool
 from typing import Dict, Set
 from sqlalchemy.orm import Session
 import base64
+from datetime import datetime, timezone
 
 from api.auth import get_participant_art, get_user_by_token
 from db.session import get_db
@@ -16,6 +17,7 @@ class ConnectionManager():
     def __init__(self):
         self.rooms:Dict[int,Dict[WebSocket,str]] = {}
         self.canvases:Dict[int,bytearray] = {}
+        self.changed:Set[int] = set()
 
     #연결 수락 후 room에 추가
     async def connect(self, user_id, art_id, websocket, painted):
@@ -44,10 +46,12 @@ class ConnectionManager():
         
         #방제거 시 작업물 저장 후 제거
         if len(room) == 0:
-            self.rooms.pop(art_id,None)
-            await self.save_canvas(art_id)
-            self.canvases.pop(art_id,None)
-            return
+            await self.save(art_id)
+            #저장 도중 신규 사용자 들어온 경우 처리
+            if(len(room) == 0):
+                self.rooms.pop(art_id,None)
+                self.canvases.pop(art_id,None)
+                return
         
         #방 참가자 수 전달
         cnt = len(self.rooms[art_id])
@@ -55,14 +59,10 @@ class ConnectionManager():
         await self.broadcast(art_id,message)
     
     #DB에 canvas 저장
-    async def save_canvas(self, art_id):
+    async def save(self, art_id):
+        self.changed.discard(art_id)
         result = bytes(self.canvases[art_id])
-        session = SessionLocal()
-        target = session.get(ArtContent, art_id)
-        if target is not None:
-            setattr(target, "painted", result)
-            session.commit()
-        session.close()
+        await run_in_threadpool(save_canvas, art_id, result)
             
     #방의 모든 참가자들에게 전송
     async def broadcast(self, art_id, message):
@@ -85,9 +85,10 @@ class ConnectionManager():
     
     #색칠하기
     async def paint(self, art_id, x, y, width, color):
-        loc = y*width + x
+        loc = y * width + x
         canvas = self.canvases[art_id]
         canvas[loc] = color
+        self.changed.add(art_id)
         
     async def kick(self, art_id, user_id):
         #이미 삭제된 방에서 내보내려는 경우
@@ -104,7 +105,23 @@ class ConnectionManager():
                 continue
             except RuntimeError:
                 continue
-            
+
+def save_canvas(art_id, result):
+    session = SessionLocal()
+    paint = session.get(ArtContent, art_id)
+    edit_date = session.get(Arts, art_id)
+    
+    #저장
+    if paint is not None:
+        setattr(paint, "painted", result)
+    
+    #last_edit 수정
+    if edit_date is not None:
+        setattr(edit_date, "last_edit", datetime.now(timezone.utc))
+    
+    session.commit()
+    session.close()
+
 manager = ConnectionManager()
 
 @router.websocket("/ws/projects/{art_id}")
