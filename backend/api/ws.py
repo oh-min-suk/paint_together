@@ -4,6 +4,7 @@ from typing import Dict, Set
 from sqlalchemy.orm import Session
 import base64
 from datetime import datetime, timezone
+import asyncio
 
 from api.auth import get_participant_art, get_user_by_token
 from db.session import get_db
@@ -11,6 +12,8 @@ from db.models import Arts, ArtContent
 from schemas.ws import PaintMessage
 from db.color_util import get_base_color
 from db.session import SessionLocal
+
+SAVE_INTERVAL = 5
 router = APIRouter()
 
 class ConnectionManager():
@@ -63,7 +66,21 @@ class ConnectionManager():
         self.changed.discard(art_id)
         result = bytes(self.canvases[art_id])
         await run_in_threadpool(save_canvas, art_id, result)
-            
+    
+    #변화 내용 전체 저장        
+    async def save_all(self):
+        for art_id in set(self.changed):
+            try:
+                await self.save(art_id)
+            except Exception as e:
+                print(e)
+                self.changed.add(art_id)
+    
+    async def save_loop(self):
+        while True:
+            await asyncio.sleep(SAVE_INTERVAL)
+            await self.save_all()
+    
     #방의 모든 참가자들에게 전송
     async def broadcast(self, art_id, message):
         #보내는 도중 참가자 늘면 오류 생겨서 복사된 것 씀

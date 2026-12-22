@@ -5,6 +5,7 @@ from tests.test_projects import client, set_test_db, request_helper, auth_header
 import pytest
 import base64
 import asyncio
+import time
 from api.ws import ConnectionManager
 import api.ws
 from db.color_seed import seed_colors
@@ -337,3 +338,27 @@ def test_rejoin_during_last_save(monkeypatch):
     #방과 보관본이 그대로 남음
     assert set(manager.rooms[1]) == {newcomer}
     assert manager.canvases[1] == bytearray(b"\x05")
+
+#주기 저장을 짧게: ws_client보다 먼저 적용돼야 서버 시작 때부터 짧은 주기로 돎
+@pytest.fixture
+def fast_save(monkeypatch):
+    monkeypatch.setattr("api.ws.SAVE_INTERVAL", 0.1)
+
+def test_saved_periodically_while_connected(fast_save, ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    expected = bytearray(1200)
+    expected[2*40 + 3] = 5
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        ws.receive_json()
+        ws.send_json({"type": "paint", "content": {"x": 3, "y": 2, "color": 5}})
+        ws.receive_json()
+
+        #방을 나가지 않아도 주기 저장으로 DB에 반영됨
+        time.sleep(0.5)
+        content = client.get(f"/projects/{art_id}/content", headers = auth_header()).json()
+        assert base64.b64decode(content["painted"]) == expected
+        meta = client.get(f"/projects/{art_id}", headers = auth_header()).json()
+        assert meta["last_edit"] is not None
