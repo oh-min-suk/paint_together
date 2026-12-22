@@ -14,18 +14,19 @@ router = APIRouter()
 
 class ConnectionManager():
     def __init__(self):
-        self.rooms:Dict[int,Set[WebSocket]] = {}
+        self.rooms:Dict[int,Dict[WebSocket,str]] = {}
         self.canvases:Dict[int,bytearray] = {}
 
     #연결 수락 후 room에 추가
-    async def connect(self, art_id, websocket, painted):
+    async def connect(self, user_id, art_id, websocket, painted):
         if art_id not in self.rooms:
             #방 생성
-            self.rooms[art_id] = {websocket}
+            self.rooms[art_id] = {}
+            self.rooms[art_id][websocket] = user_id
             self.canvases[art_id] = bytearray(painted)
         else:
             #방에 추가
-            self.rooms[art_id].add(websocket)
+            self.rooms[art_id][websocket] = user_id
         
         #이미지 최신본 전달
         await self.send_canvas(art_id, websocket)
@@ -39,7 +40,7 @@ class ConnectionManager():
     async def disconnect(self, art_id, websocket):
         #특정 참가자 제거
         room = self.rooms[art_id]
-        room.discard(websocket)
+        room.pop(websocket, None)
         
         #방제거 시 작업물 저장 후 제거
         if len(room) == 0:
@@ -66,7 +67,7 @@ class ConnectionManager():
     #방의 모든 참가자들에게 전송
     async def broadcast(self, art_id, message):
         #보내는 도중 참가자 늘면 오류 생겨서 복사된 것 씀
-        room = self.rooms[art_id].copy()
+        room = list(self.rooms[art_id].keys())
         for member in room:
             try:
                 await member.send_json(message) 
@@ -88,7 +89,22 @@ class ConnectionManager():
         canvas = self.canvases[art_id]
         canvas[loc] = color
         
-
+    async def kick(self, art_id, user_id):
+        #이미 삭제된 방에서 내보내려는 경우
+        if art_id not in self.rooms.keys():
+            return
+        
+        #user_id에 해당하는 websocket 탐색 후 삭제
+        user_list = list(self.rooms[art_id].items())
+        for websocket, user in user_list:
+            try:
+                if(user == user_id):
+                    await websocket.close(code = 1008)
+            except WebSocketDisconnect:
+                continue
+            except RuntimeError:
+                continue
+            
 manager = ConnectionManager()
 
 @router.websocket("/ws/projects/{art_id}")
@@ -99,7 +115,7 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
     #사용자 인증 여부, 작품 참가 여부 확인
     try:
         token = await websocket.receive_text()
-        width, height, colors, painted = await run_in_threadpool(check_access, token, art_id, session)
+        width, height, colors, painted, user_id = await run_in_threadpool(check_access, token, art_id, session)
     except HTTPException:
         await websocket.close(code=1008)
         return
@@ -108,7 +124,7 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
     
     #인증 통과하면 room에 추가
     session.close()
-    await manager.connect(art_id, websocket, painted)
+    await manager.connect(user_id, art_id, websocket, painted)
     
     #사용자마다 broadcast 가능
     while True:
@@ -138,7 +154,7 @@ def check_access(token, art_id, session):
     metadata = session.get(Arts, art_id)
     color_table = get_base_color(session)
     painted = session.get(ArtContent, art_id).painted
-    return metadata.width, metadata.height, color_table, painted
+    return metadata.width, metadata.height, color_table, painted, user.user_id
 
 #색 변경 정보 검증
 def verify_msg(msg, width, height, colors):

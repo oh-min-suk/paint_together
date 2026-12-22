@@ -141,14 +141,21 @@ def test_canvas_kept_and_saved(ws_client):
 
 #실제 연결 대신 쓰는 가짜 접속자: 받은 메시지를 모으고, 보낼 때 할 일(on_send)을 지정할 수 있음
 class FakeMember:
-    def __init__(self, on_send = None):
+    def __init__(self, on_send = None, on_close = None):
         self.received = []
         self.on_send = on_send
+        self.on_close = on_close
+        self.close_code = None
 
     async def send_json(self, message):
         if self.on_send is not None:
             await self.on_send()
         self.received.append(message)
+
+    async def close(self, code = 1000):
+        if self.on_close is not None:
+            await self.on_close()
+        self.close_code = code
 
 def test_broadcast_skips_broken_member():
     manager = ConnectionManager()
@@ -160,7 +167,8 @@ def test_broadcast_skips_broken_member():
     async def closed():
         raise RuntimeError("closed")
 
-    manager.rooms[1] = {first, FakeMember(disconnected), FakeMember(closed), last}
+    members = [first, FakeMember(disconnected), FakeMember(closed), last]
+    manager.rooms[1] = {member: "tester" for member in members}
     asyncio.run(manager.broadcast(1, {"type": "count", "content": 4}))
 
     #실패한 사람이 있어도 나머지는 모두 받음
@@ -173,14 +181,14 @@ def test_broadcast_while_someone_joins():
 
     #보내는 도중 새 사람이 방에 들어옴
     async def join():
-        manager.rooms[1].add(newcomer)
+        manager.rooms[1][newcomer] = "tester"
 
     member = FakeMember(join)
-    manager.rooms[1] = {member}
+    manager.rooms[1] = {member: "tester"}
     asyncio.run(manager.broadcast(1, {"type": "count", "content": 1}))
 
     assert len(member.received) == 1
-    assert manager.rooms[1] == {member, newcomer}
+    assert set(manager.rooms[1]) == {member, newcomer}
 
 def test_last_two_leave_together(monkeypatch):
     manager = ConnectionManager()
@@ -195,7 +203,7 @@ def test_last_two_leave_together(monkeypatch):
         await manager.disconnect(1, b)
 
     a, b = FakeMember(), FakeMember(leave_b)
-    manager.rooms[1] = {a, b}
+    manager.rooms[1] = {a: "tester", b: "tester"}
     manager.canvases[1] = bytearray(b"\x05")
     asyncio.run(manager.disconnect(1, a))
 
@@ -220,3 +228,44 @@ def test_last_participant_leaves_while_connected(ws_client):
     #연결이 끝나 방이 비어도 서버 에러 없이 정리됨
     assert art_id not in api.ws.manager.rooms
     assert art_id not in api.ws.manager.canvases
+
+def test_kick_closes_all_connections_of_user():
+    manager = ConnectionManager()
+    tab1, tab2, other = FakeMember(), FakeMember(), FakeMember()
+    manager.rooms[1] = {tab1: "A", tab2: "A", other: "B"}
+    asyncio.run(manager.kick(1, "A"))
+
+    #A의 탭은 모두 닫히고 다른 사람은 그대로
+    assert tab1.close_code == 1008 and tab2.close_code == 1008
+    assert other.close_code is None
+
+def test_kick_without_room_or_with_broken_connection():
+    manager = ConnectionManager()
+    #접속자가 없는 그림은 에러 없이 끝남
+    asyncio.run(manager.kick(99, "A"))
+
+    #이미 닫힌 연결이 섞여 있어도 나머지는 닫힘
+    async def disconnected():
+        raise WebSocketDisconnect(code = 1006)
+    async def closed():
+        raise RuntimeError("closed")
+    last = FakeMember()
+    manager.rooms[1] = {FakeMember(on_close = disconnected): "A",
+                        FakeMember(on_close = closed): "A", last: "A"}
+    asyncio.run(manager.kick(1, "A"))
+    assert last.close_code == 1008
+
+def test_kick_while_someone_joins():
+    manager = ConnectionManager()
+    newcomer = FakeMember()
+
+    #닫는 도중 새 사람이 방에 들어옴
+    async def join():
+        manager.rooms[1][newcomer] = "B"
+
+    target = FakeMember(on_close = join)
+    manager.rooms[1] = {target: "A"}
+    asyncio.run(manager.kick(1, "A"))
+
+    assert target.close_code == 1008
+    assert newcomer.close_code is None
