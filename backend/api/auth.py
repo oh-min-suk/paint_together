@@ -16,20 +16,7 @@ bearer = HTTPBearer()
 #user authentification
 def get_current_user(token = Depends(bearer), session:Session = Depends(get_db)):
     token_str = token.credentials
-    #위조, 만료 여부 확인
-    try:
-        decoded = jwt.decode(token_str, JWT_SECRET_KEY, algorithms = [ALG])
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code = 401, detail = "invalid token")
-    
-    #사용자 존재 여부 확인
-    try:
-        user = session.get(Participants, decoded["sub"])
-    except KeyError:
-        raise HTTPException(status_code = 401, detail = "invalid token")
-    if user is None:
-        raise HTTPException(status_code = 401, detail = "invalid token")
-    
+    user = get_user_by_token(token_str, session)
     return user
 
 #권한 있는 사람만 art_id활용 조회 가능하게 함
@@ -61,4 +48,19 @@ def make_token(identity:str, ttl:int, _type:str = "auth"):
                 "exp":datetime.now(timezone.utc) + timedelta(hours = ttl)}
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm= ALG)
     
+def get_user_by_token(token_str, session):
+    #위조, 만료 여부 확인
+    try:
+        decoded = jwt.decode(token_str, JWT_SECRET_KEY, algorithms = [ALG])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code = 401, detail = "invalid token")
     
+    #사용자 존재 여부 확인
+    try:
+        user = session.get(Participants, decoded["sub"])
+    except KeyError:
+        raise HTTPException(status_code = 401, detail = "invalid token")
+    if user is None:
+        raise HTTPException(status_code = 401, detail = "invalid token")
+    
+    return user

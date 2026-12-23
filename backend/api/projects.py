@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
 from schemas.project import ProjectCreate, ArtResponse, ArtResponses, ArtPatch, ArtGet, InviteResponse, InviteRequest
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 import base64
@@ -13,6 +14,7 @@ from image.exception import ImageAreaError
 from db.color_util import get_base_color
 from api.auth import get_current_user, make_token, INVITE_TTL, ALG, get_participant_art
 from config.settings import JWT_SECRET_KEY
+from api.ws import manager
 
 #Arts와 연결된 API router
 router = APIRouter()
@@ -160,9 +162,17 @@ def update_metadata(change: ArtPatch,
         "complete" : art.complete, "last_edit": art.last_edit}
 
 @router.delete("/projects/{art_id}/participants/me", status_code = 204)
-def leave_art(user:Participants = Depends(get_current_user),
+async def leave_art(user:Participants = Depends(get_current_user),
                session:Session = Depends(get_db),
                art:Arts = Depends(get_participant_art)):
+    
+    #비동기로 DB처리(run in threadpool안 쓰면 이벤트루프 차지함)
+    art_id = art.art_id
+    user_id = user.user_id
+    await run_in_threadpool(remove_link, session, user, art)
+    await manager.kick(art_id, user_id)
+
+def remove_link(session:Session , user:Participants, art: Arts):
     #참가 중인 작품에서 본인 제거
     link = session.get(ParticipantsArt, (user.user_id, art.art_id))
     session.delete(link)

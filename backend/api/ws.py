@@ -1,0 +1,324 @@
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect, APIRouter, Depends
+from fastapi.concurrency import run_in_threadpool
+from typing import Dict, Set
+from sqlalchemy.orm import Session
+import base64
+from datetime import datetime, timezone
+import asyncio
+from redis.exceptions import RedisError
+
+from api.auth import get_participant_art, get_user_by_token
+from db.session import get_db
+from db.models import Arts, ArtContent
+from schemas.ws import PaintMessage, ChatMessage, MoveContent, MoveMessage
+from db.color_util import get_base_color
+from db.session import SessionLocal
+from db.redis_client import redis_client
+
+SAVE_INTERVAL = 5
+SYNC_INTERVAL = 300
+CHANGED_KEY = "changed"
+
+router = APIRouter()
+
+class ConnectionManager():
+    def __init__(self):
+        self.rooms:Dict[int,Dict[WebSocket,str]] = {}
+        self.positions:Dict[int,Dict[str,Dict[str,int]]] = {}
+
+    #연결 수락 후 room에 추가
+    async def connect(self, user_id, art_id, websocket, painted):
+        
+        if art_id not in self.rooms:
+            #방 생성
+            self.rooms[art_id] = {}
+            self.rooms[art_id][websocket] = user_id
+            self.positions[art_id] = {}
+        else:
+            #방에 추가
+            self.rooms[art_id][websocket] = user_id
+        
+        #redis에 최신본 저장
+        await redis_client.set(get_key(art_id,"canvas"), painted, nx = True)
+        
+        #신규 사용자인 경우 위치 초기화
+        if user_id in self.positions[art_id].keys():
+            x, y = self.positions[art_id][user_id]["x"], self.positions[art_id][user_id]["y"]
+        else:
+            x, y = 0, 0
+        self.move(art_id, user_id, x, y)
+        
+        #위치 및 이미지 최신본 전달
+        await self.send_canvas(art_id, websocket)
+        await self.send_positions(art_id, websocket)
+        
+        #방 참가자들에게 신규 참가자 위치 전달
+        message = {"type": "move", 
+                   "content":{"user_id":user_id, "x":x, "y": y}}
+        await self.broadcast(art_id, message)
+        
+        #방 참가자 수 전달
+        cnt = len(self.rooms[art_id])
+        message = {"type":"count", "content":cnt}
+        await self.broadcast(art_id, message)
+    
+    #방에서 제거, 빈 방은 삭제
+    async def disconnect(self, art_id, websocket):
+        #특정 참가자 제거
+        room = self.rooms[art_id]
+        user_id = room.pop(websocket, None)
+        #사용자 제거 후 broadcast
+        if(user_id not in room.values()):
+            self.positions[art_id].pop(user_id, None)
+            message = {"type":"leave", "content":{"user_id": user_id}}
+            await self.broadcast(art_id, message)
+            
+        #방제거 시 작업물 저장 후 제거
+        if len(room) == 0:
+            await self.save(art_id)
+            #저장 도중 신규 사용자 들어온 경우 처리
+            if(len(room) == 0):
+                self.rooms.pop(art_id,None)
+                self.positions.pop(art_id, None)
+                await redis_client.delete(get_key(art_id,"canvas"))
+                return
+        
+        #방 참가자 수 전달
+        cnt = len(self.rooms[art_id])
+        message = {"type":"count", "content":cnt}
+        await self.broadcast(art_id,message)
+    
+    #DB에 canvas 저장
+    async def save(self, art_id):
+        await redis_client.srem(CHANGED_KEY, art_id)
+        #애초에 bytes로 전송됨
+        result = await redis_client.get(get_key(art_id,"canvas"))
+        if result is not None:
+            await run_in_threadpool(save_canvas, art_id, result)
+    
+    #변화 내용 전체 저장        
+    async def save_all(self):
+        #변화내용 있는 작품 모두 조회
+        try:
+            arts = await redis_client.smembers(CHANGED_KEY)
+        except RedisError:
+            return
+        
+        arts = [int(art_id) for art_id in arts]
+        
+        #DB에 저장, 실패시 다음 저장 타이밍에 저장되게함
+        for art_id in arts:
+            try:
+                await self.save(art_id)
+            except Exception as e:
+                print(e)
+                try:
+                    await redis_client.sadd(CHANGED_KEY,art_id)
+                except RedisError:
+                    pass
+                
+    async def save_loop(self):
+        while True:
+            await asyncio.sleep(SAVE_INTERVAL)
+            await self.save_all()
+    
+    #방의 모든 참가자들에게 전송
+    async def broadcast(self, art_id, message):
+        #보내는 도중 참가자 늘면 오류 생겨서 복사된 것 씀
+        room = list(self.rooms[art_id].keys())
+        for member in room:
+            try:
+                await member.send_json(message) 
+            except WebSocketDisconnect:
+                continue
+            except RuntimeError:
+                continue
+
+    #최신 작업물 사용자에게 전달
+    async def send_canvas(self, art_id, websocket):
+        try:
+            canvas = await redis_client.get(get_key(art_id,"canvas"))
+        except RedisError:
+            raise
+        if canvas is None:
+            raise KeyError()
+        canvas = base64.b64encode(canvas).decode('utf-8')
+        message = {"type":"canvas", "content":canvas}
+        await websocket.send_json(message)
+    
+    #작업 참여자들 위치를 전달
+    async def send_positions(self, art_id, websocket):
+        content = self.positions[art_id]
+        message = {"type":"positions", "content": content}
+        await websocket.send_json(message)
+    #작품 참여자들 간의 작업물 버전 동기화
+    async def sync_all(self):
+        sync_list = list(self.rooms.keys())
+        for art_id in sync_list:
+            try:
+                room = list(self.rooms[art_id])
+            except KeyError:
+                continue
+                
+            for websocket in room:
+                try:
+                    await self.send_canvas(art_id, websocket)
+                except KeyError:
+                    break
+                except RedisError:
+                    break
+                except WebSocketDisconnect:
+                    continue
+                except RuntimeError:
+                    continue
+    
+    #주기적으로 동기화
+    async def sync_loop(self):
+        while True:
+            await asyncio.sleep(SYNC_INTERVAL)
+            await self.sync_all()
+        
+    #색칠하기
+    async def paint(self, art_id, x, y, width, color):
+        loc = y * width + x
+        await redis_client.setrange(get_key(art_id,"canvas"), loc, color.to_bytes(1))
+        await redis_client.sadd(CHANGED_KEY, art_id)
+    
+    #작품에서 제외된 사용자 내보내기
+    async def kick(self, art_id, user_id):
+        #이미 삭제된 방에서 내보내려는 경우
+        if art_id not in self.rooms.keys():
+            return
+        
+        #user_id에 해당하는 websocket 탐색 후 삭제
+        user_list = list(self.rooms[art_id].items())
+        for websocket, user in user_list:
+            try:
+                if(user == user_id):
+                    await websocket.close(code = 1008)
+            except WebSocketDisconnect:
+                continue
+            except RuntimeError:
+                continue
+    
+    def move(self, art_id, user_id, x, y):
+        self.positions[art_id][user_id] = {"x":x, "y":y}
+#저장
+def save_canvas(art_id, result):
+    session = SessionLocal()
+    paint = session.get(ArtContent, art_id)
+    edit_date = session.get(Arts, art_id)
+    
+    #저장
+    if paint is not None:
+        setattr(paint, "painted", result)
+    
+    #last_edit 수정
+    if edit_date is not None:
+        setattr(edit_date, "last_edit", datetime.now(timezone.utc))
+    
+    session.commit()
+    session.close()
+
+manager = ConnectionManager()
+
+def get_key(art_id, job):
+    return f"{job}:{art_id}"
+
+@router.websocket("/ws/projects/{art_id}")
+async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends(get_db)):
+    #토큰 수신용으로 허용
+    await websocket.accept()
+    
+    #사용자 인증 여부, 작품 참가 여부 확인
+    try:
+        token = await websocket.receive_text()
+        width, height, colors, painted, user_id = await run_in_threadpool(check_access, token, art_id, session)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+    except WebSocketDisconnect:
+        return
+    
+    #인증 통과하면 room에 추가
+    session.close()
+    await manager.connect(user_id, art_id, websocket, painted)
+    
+    #사용자마다 broadcast 가능
+    while True:
+        try:
+            #수신 후 json 보냈는지 확인
+            msg = await websocket.receive_json()
+            if not isinstance(msg, dict):
+                raise ValueError
+            
+            if(msg.get("type") == "paint"):    
+                #형식 검증 후 paint
+                msg = verify_paint(msg, width, height, colors).model_dump()
+                content = msg.get("content")
+                x,y,color = content["x"], content["y"], content["color"]
+                msg["content"]["user_id"] = user_id
+                manager.move(art_id, user_id, x, y)
+                await manager.paint(art_id, x, y, width, color)
+                await manager.broadcast(art_id, msg)
+            elif(msg.get("type") == "chat"):
+                #형식 검증 후 전송
+                msg = verify_chat(msg)
+                msg = {"type": msg.type, "content":{"user_id":user_id, "text":msg.content}}
+                await manager.broadcast(art_id, msg)
+            elif(msg.get("type") == "move"):
+                #형식 검증
+                content = MoveMessage.model_validate(msg).content
+                x, y = content.x, content.y
+                #위치 검증
+                verify_location(x, y, width, height)
+                manager.move(art_id, user_id, x, y)
+                msg = {"type": msg.get("type"), "content":{"user_id":user_id, "x":x, "y": y}}
+                await manager.broadcast(art_id, msg)
+            else:
+                raise ValueError
+        except ValueError:
+            message = {"type":"error", "content":"invalid message"}
+            await websocket.send_json(message)
+        except WebSocketDisconnect:
+            await manager.disconnect(art_id, websocket)
+            break
+
+#인증된 사용자인지 확인, height, width, 색상 정보 추출
+def check_access(token, art_id, session):
+    user = get_user_by_token(token, session)
+    get_participant_art(art_id, user, session)
+    
+    #인증 완료면 초기 메타데이터 읽어오기
+    metadata = session.get(Arts, art_id)
+    color_table = get_base_color(session)
+    painted = session.get(ArtContent, art_id).painted
+    return metadata.width, metadata.height, color_table, painted, user.user_id
+
+#색 변경 정보 검증
+def verify_paint(msg, width, height, colors):
+    #형식 검증
+    msg = PaintMessage.model_validate(msg)
+    content = msg.content
+    
+    #범위 검증
+    verify_location(content.x, content.y, width, height)
+    
+    #색상 검증        
+    if content.color not in colors.keys():
+        if content.color != 0:
+            raise ValueError
+    
+    return msg
+
+def verify_location(x, y, width, height):    
+    #범위검증
+    if not((0 <= x < width) and (0 <= y < height)):
+        raise ValueError
+
+def verify_chat(msg):
+    msg = ChatMessage.model_validate(msg)
+    content = msg.content.strip()
+    if(len(content) == 0):
+        raise ValueError
+    return msg

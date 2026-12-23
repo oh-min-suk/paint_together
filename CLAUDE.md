@@ -22,9 +22,11 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-4단계(이미지 변환)까지 완료·병합(PR #4 `4bf6ef4`). 5단계 진행 중(`feature/manage_project`, 5단계 항목 모두 구현, PR·병합 전): 그림 내용 조회 API와 가입 API(`POST /users`, `pwdlib` Argon2), 로그인 API(`POST /login`, `PyJWT`, `.env`의 `JWT_SECRET_KEY`), 현재 사용자 확인(`GET /users/me`, `api/auth.py`의 `get_current_user`) 완료(2026-12-12). 테스트는 `test_projects.py`·`test_users.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 40개 통과(2026-12-13)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+5단계까지 완료·병합(PR #5 `189c7cb`). 6단계 진행 중(`feature/web_socket`, ④ 칠하기 전달 완료, ⑤ 메모리 단계(5-1~5-4) 완료, Redis 교체 R-1~R-3 완료(R-4 `kill -9` 재실험은 건너뜀, 테스트로 대체), 마지막 커밋 `8784c82`, 다음은 ⑥ 채팅·캐릭터 이동). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`(PostgreSQL·Redis 필요)와 `test_images.py`(DB 불필요), 전체 64개 통과(2026-12-24)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
+
+Redis: Homebrew `redis`, 개발용 0번·테스트용 1번(`.env`의 `REDIS_URL`·`TEST_REDIS_URL`), `db/redis_client.py`의 `redis_client`(비동기). 배터리 때문에 `brew services run redis` / `stop`을 씁니다.
 
 DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개), 테스트용 `paint_together_test`(`.env`의 `TEST_DATABASE_URL`). `alembic` 명령은 `backend/`에서 실행하며, DB 주소는 `migrations/env.py`가 `.env`에서 읽어 덮어씁니다. 배터리 때문에 `brew services start` 대신 필요할 때만 `run` / `stop`을 씁니다.
 
@@ -36,7 +38,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
   - 확정(2026-12-06): 이미지 변환 코드는 `image/`에 둡니다(순수 계산, `config`·`db` 모르게). 폴더와 `__init__.py`는 사용자가 직접 만듭니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
 - 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/upload.py`(`check_file`: 10MB·5000×5000 초과와 압축 폭탄 413, 이미지 아님·PNG/JPEG 외 422), `api/previews.py`(`POST /image`: 파일+좌표 4개, 12장 미리보기를 base64로 응답), `api/projects.py`(`POST /projects` 201: 파일+form(`title`, 좌표 4개, `window_level`, `edge_level`) → 변환 → `ARTS`·`ART_CONTENT` 한 트랜잭션 저장, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `image/`(`pixel.py`, `quantize_color.py`, `convert.py`, `exception.py`), `db/`(`color_util.py`, `color_seed.py`), `schemas/project.py`(`ProjectCreate`: form 모델, 좌표 0~5000, `ArtResponse`, `ArtPatch`).
-- Git: 작업 브랜치 `feature/manage_project`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- Git: 작업 브랜치 `feature/web_socket`, 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## ERD (확정, `PALETTE`는 삭제)
@@ -118,6 +120,27 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - ③-3 완료(2026-12-13): `GET /projects` → `{"projects": [ArtResponse]}`, 내가 참여한 그림만 `art_id` 내림차순(join 한 번). 이어하기는 `/content` 재사용. 다음은 ③-4(권한 검사·나가기·참여자 0명 삭제).
 - 코드 위치: `api/auth.py`(`get_current_user`, `bearer`, `AUTH_TTL`, `INVITE_TTL`, `ALG`, `make_token`), `api/users.py`(가입·로그인·`/users/me`), `schemas/user.py`, `tests/test_users.py`(`test_projects.py`의 `client`·세션 재사용).
 - 정리 항목: `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수.
+
+### 6단계 실시간 협업 (2026-12-13 시작, `feature/web_socket`)
+
+- 순서: ① 연결 연습(완료) → ② 그림별 접속자 관리(완료, `api/ws.py`의 `ConnectionManager`, `/ws/projects/{art_id}`) → ③ 연결 시 로그인·참여자 확인(완료) → ④ 칠하기 전달(메모리, 전송 중 끊김 에러 처리 포함) → ⑤ DB 주기 저장 → 재시작 손실 확인 → Redis → ⑥ 채팅·캐릭터 이동.
+- ③ 완료: 토큰은 연결 후 첫 메시지로 받음, 실패 시 `1008` 종료, `check_access`를 `run_in_threadpool`로 실행, 입장 시 세션 닫기(안 닫으면 연결 풀 고갈). `api/auth.py`의 `get_user_by_token` 분리. `tests/test_ws.py`는 `with TestClient(app)`로 루프 하나를 공유해야 함(안 그러면 멈춤).
+- 메시지는 `{"type", "content"}`로 통일(2026-12-19): `paint`(content=`x`·`y`·`color`, 0=지우기), `count`, `canvas`(base64), `error`. 모델은 `schemas/ws.py`.
+- 4-1~4-3 완료(커밋 `b650b8c`): 검증(범위·색 번호, 실패 시 `error` 전송 후 연결 유지), `canvases`(`art_id`→`bytearray`)에 보관, 입장 시 `canvas` 먼저 전송 후 `count`, 방이 비면 `save_canvas`로 DB 저장 후 보관본 삭제. 테스트는 `api.ws.SessionLocal`을 테스트용으로 교체(직접 만드는 세션은 `dependency_overrides`가 안 먹힘).
+- 4-4a 완료(커밋 `19ac742`, 47개 통과): `broadcast`는 방의 복사본을 돌고 `WebSocketDisconnect`·`RuntimeError`(이미 닫힌 연결의 `WebSocketDisconnected`)를 건너뜀, `disconnect`는 "비었는지 확인 → 정리하고 return" 후에만 인원 알림(확인과 정리 사이에 `await` 없음). 테스트는 `FakeMember`로 끊긴 연결·도중 입장·동시 퇴장을 재현.
+- 4-4b 완료(커밋 `07eb103`~`d4c0e65`): `save_canvas`는 그림이 이미 삭제됐으면 건너뜀. `rooms`는 `{art_id: {연결: user_id}}`. `kick(art_id, user_id)`는 그 사용자의 연결을 모두 복사본으로 돌며 `1008`로 `close`만 하고, 정리는 끊긴 쪽 `join_room`의 `disconnect`가 함. `leave_art`는 `async def`, DB 작업(commit 포함)은 `remove_link`로 분리해 `run_in_threadpool` → commit 성공 후 `kick`(`api/projects.py`가 `api.ws.manager` import).
+- ⑤ 5-1(`31a5d0d`): `changed`(바뀐 그림 `set`), `paint`가 추가. `save(art_id)`는 `changed`에서 **먼저** 빼고 → `bytes` 복사 → `run_in_threadpool(save_canvas, ...)`(모듈 함수, `painted`·`last_edit` 갱신). `disconnect`는 빈 방을 지우지 않은 채 저장하고, 저장 뒤에도 비어 있을 때만 방·보관본 삭제.
+- 5-2(`e240fd2`): `SAVE_INTERVAL = 5`, `save_all`(복사본, 실패 시 `print` 후 `changed`에 다시 넣음), `save_loop`. `api/api.py`의 `lifespan`에서 `create_task`로 시작, 종료 시 `cancel` → `await`(`CancelledError` 잡음) → `finally`에서 `save_all`.
+- 5-3(`2197a8f`): `SYNC_INTERVAL = 300`, `sync_all`은 모든 방·접속자 복사본을 돌며 `send_canvas`(보내기 직전에 새로 복사해야 옛 canvas로 덮지 않음). 방이 없으면 `continue`, 보내는 도중 사라지면(`KeyError`) `break`, 끊긴 연결은 건너뜀. `lifespan`에서 시작·취소.
+- 5-4 실험 완료: Ctrl+C(`SIGINT`)는 `lifespan` 종료와 `disconnect` 저장이 돌아 남고, `kill -9`(`SIGKILL`)는 마지막 저장 이후 칠하기가 사라짐을 확인 → Redis 필요성.
+- 테스트(`tests/test_ws.py`): `FakeMember`(`send_json`·`close`, `on_send`·`on_close` 훅)로 끼어들기 재현, `fast_save`·`fast_sync` fixture는 `ws_client`보다 먼저 받아야 함. 테스트 쪽 `ws.send_json`은 TestClient의 블로킹 함수라 `await` 없음.
+- 나중에 할 일(2026-12-23 결정): 같은 칸을 거의 동시에 칠하면 두 `broadcast`가 `await` 사이에 섞여 사람마다 받는 순서가 달라질 수 있음(서버 보관본은 나중 처리된 쪽). 5분 주기 `canvas`가 바로잡음. 방마다 `asyncio.Lock`으로 칠하기 반영·전송을 하나씩 처리해 해결 예정.
+- Redis 교체(2026-12-24): R-1 설치·연결 확인(`redis==8.2.1`), R-2 보관본을 Redis로(`canvas:{art_id}` 키, `set(nx=True)`로 없을 때만 생성, `setrange`로 칸 1바이트 수정 — 값은 `color.to_bytes(1)`이어야 하며 정수를 그냥 넘기면 글자 `"5"`가 저장됨, 없는 키에 `setrange`하면 0으로 채운 가짜 값이 생김, `get`이 `None`이면 방이 정리된 것), R-3 `changed`를 Redis `set`(키 `changed`, `sadd`·`srem`·`smembers`, 값은 `bytes`라 `int` 변환)으로. `rooms`(연결 객체)는 메모리에 둠.
+- R-3 완료(64개 통과): `save_all`은 `smembers` 실패 시 그 주기를 건너뛰고, 저장 실패(Redis·DB 모두) 시 `print` 후 `changed`에 다시 넣되 그것마저 실패해도 `pass`. `sync_all`도 `RedisError`를 잡음. 원칙: 백그라운드 루프(`save_loop`·`sync_loop`)는 예외가 밖으로 나가면 조용히 죽으므로 Redis·DB 실패는 그 주기만 건너뛰고 다음에 재시도. `redis.exceptions.ConnectionError`는 내장 `ConnectionError`와 다른 클래스(부모 `RedisError`).
+- 테스트 규칙(Redis): `set_ws_redis` fixture(autouse)가 `api.ws`·`api.api`의 `redis_client`를 테스트용 1번으로 교체하고 전후에 비움. 동기 클라이언트로 값을 넣고 확인, 비동기 클라이언트는 한 `asyncio.run` 안에서만 사용. TestClient는 `with ws:`를 나갈 때 서버 작업을 취소하므로 정리 결과를 확인하려면 `wait_until`로 기다린 뒤 나가야 하고, 서버가 먼저 닫은 연결은 `ws.close()`를 불러야 서버가 끊김을 앎. `BrokenRedis` 가짜로 Redis 실패 재현.
+- 나중에 할 일(2026-12-24, 배포 12단계 때 Redis 설정과 함께): 서버가 비정상 종료되면 `disconnect`가 안 돌아 `canvas:{art_id}` 고아 키가 Redis에 남음(내용은 DB와 같아 틀리지는 않음). 해결안 A: TTL — 칠할 때만 갱신하면 **접속만 하고 있는 방의 키가 만료**돼 `setrange`가 가짜 키를 만드는 문제가 생기므로, 접속자가 있는 방은 `sync_all` 등에서 주기적으로 갱신해야 함. 해결안 B: 시작 때 `save_all` 뒤 방이 없는 그림의 키 삭제 — 정리하는 순간 입장하면 `connect`의 `set`과 `send_canvas`의 `get` 사이에서 키가 사라지는 경쟁이 있음. 사용자는 B를 선호, 둘의 경쟁 상황을 따져 보고 결정.
+- **다음 세션**: R-2·R-3 커밋 확인 후 ⑥ 채팅·캐릭터 이동(채팅 → 이동 순서, 설명은 흐름 → 범위 → 명세).
+- 이해 확인: 지역 변수는 접속마다 따로, 칠한 상태는 `manager`에서 공유, `await`는 기다리는 동안 양보, Pydantic은 모르는 필드를 버림, `bytes`는 수정 불가·`bytearray`는 가능, `async def`는 `await` 없이 부르면 실행되지 않음(`never awaited` 경고는 버그), `copy()`는 상자만 복사하고 연결 객체는 같음, 확인과 정리 사이에 `await`가 있으면 다른 함수가 끼어듦, `kick` 후 정리는 끊긴 쪽 `disconnect`가 함, `async def`는 백그라운드가 아니라 이벤트 루프에서 돎(일반 DB 함수는 스레드로), 스레드에는 고정된 복사본만 넘김, 백그라운드 작업은 예외가 나면 조용히 죽음, 강제 종료 시 최대 5초치 손실, Redis는 서버와 별도 프로세스라 FastAPI가 죽어도 남음(서버를 켜는 일은 lifespan이 아니라 사용자), `rooms`를 Redis에 못 두는 이유(연결 객체).
 
 ### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
 
