@@ -8,6 +8,9 @@ import asyncio
 import time
 from api.ws import ConnectionManager
 import api.ws
+import redis
+import redis.asyncio
+from config.settings import TEST_REDIS_URL
 from db.color_seed import seed_colors
 
 #입장하면 가장 먼저 오는 canvas를 bytes로 꺼냄
@@ -15,6 +18,16 @@ def receive_canvas(ws):
     message = ws.receive_json()
     assert message["type"] == "canvas"
     return base64.b64decode(message["content"])
+
+#서버가 정리를 끝낼 때까지 기다림
+#TestClient는 with를 빠져나갈 때 서버 쪽 작업을 취소하므로, 정리 결과를 확인하는 테스트는 나가기 전에 기다려야 함
+def wait_until(condition, timeout = 3):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if condition():
+            return
+        time.sleep(0.05)
+    pytest.fail("서버 정리가 끝나지 않음")
 
 def get_token(user_id:str = "tester"):
     return auth_header(user_id)["Authorization"].removeprefix("Bearer ")
@@ -29,6 +42,19 @@ def ws_client():
 @pytest.fixture(autouse = True)
 def set_ws_session(monkeypatch):
     monkeypatch.setattr("api.ws.SessionLocal", SessionLocal_test)
+
+#테스트용 Redis(1번)로 교체. 각 테스트 전후에 비움 (개발용 0번 보호)
+#반환하는 동기 클라이언트는 테스트에서 값을 미리 넣거나 확인할 때 씀 (비동기 클라이언트는 asyncio.run마다 새 루프라 공유 불가)
+@pytest.fixture(autouse = True)
+def set_ws_redis(monkeypatch):
+    sync = redis.Redis.from_url(TEST_REDIS_URL)
+    sync.flushdb()
+    test_client = redis.asyncio.from_url(TEST_REDIS_URL)
+    monkeypatch.setattr("api.ws.redis_client", test_client)
+    monkeypatch.setattr("api.api.redis_client", test_client)
+    yield sync
+    sync.flushdb()
+    sync.close()
 
 #테스트 DB의 COLOR는 비어 있으므로 api.ws가 쓰는 이름도 교체
 @pytest.fixture(autouse = True)
@@ -112,7 +138,7 @@ def test_paint_validation(ws_client):
         ws.send_json({**paint_with(extra = 1), "hack": 1})
         assert ws.receive_json() == paint
 
-def test_canvas_kept_and_saved(ws_client):
+def test_canvas_kept_and_saved(ws_client, set_ws_redis):
     art_id = request_helper("cat").json()["art_id"]
     url = f"/ws/projects/{art_id}"
     #40x30칸에서 (3, 2)만 5번 색
@@ -130,6 +156,10 @@ def test_canvas_kept_and_saved(ws_client):
         with ws_client.websocket_connect(url) as second:
             second.send_text(get_token())
             assert receive_canvas(second) == expected
+
+        #마지막 사람이 나가면 저장 후 보관본이 삭제됨. 끝날 때까지 기다린 뒤 with를 나감
+        first.close()
+        wait_until(lambda: set_ws_redis.get(f"canvas:{art_id}") is None)
 
     #모두 나가면 DB에 저장
     saved = client.get(f"/projects/{art_id}/content", headers = auth_header()).json()["painted"]
@@ -191,12 +221,12 @@ def test_broadcast_while_someone_joins():
     assert len(member.received) == 1
     assert set(manager.rooms[1]) == {member, newcomer}
 
-def test_last_two_leave_together(monkeypatch):
+def test_last_two_leave_together(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
     saved = []
 
     async def fake_save(art_id):
-        saved.append(bytes(manager.canvases[art_id]))
+        saved.append(set_ws_redis.get("canvas:1"))
     monkeypatch.setattr(manager, "save", fake_save)
 
     #A가 나가며 B에게 알림을 보내는 도중, B도 나감
@@ -205,14 +235,14 @@ def test_last_two_leave_together(monkeypatch):
 
     a, b = FakeMember(), FakeMember(leave_b)
     manager.rooms[1] = {a: "tester", b: "tester"}
-    manager.canvases[1] = bytearray(b"\x05")
+    set_ws_redis.set("canvas:1", b"\x05")
     asyncio.run(manager.disconnect(1, a))
 
     #에러 없이 한 번만 저장되고 방과 보관본은 정리됨
     assert saved == [b"\x05"]
-    assert manager.rooms == {} and manager.canvases == {}
+    assert manager.rooms == {} and set_ws_redis.get("canvas:1") is None
 
-def test_last_participant_leaves_while_connected(ws_client):
+def test_last_participant_leaves_while_connected(ws_client, set_ws_redis):
     art_id = request_helper("cat").json()["art_id"]
 
     with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
@@ -231,9 +261,13 @@ def test_last_participant_leaves_while_connected(ws_client):
             ws.receive_json()
         assert closed.value.code == 1008
 
+        #실제 서버는 연결이 닫히면 앱에 끊김을 알려 주지만 TestClient는 클라이언트가 닫아야 알려 줌
+        ws.close()
+        wait_until(lambda: art_id not in api.ws.manager.rooms)
+
     #연결이 끝나 방이 비어도 서버 에러 없이 정리됨
     assert art_id not in api.ws.manager.rooms
-    assert art_id not in api.ws.manager.canvases
+    assert set_ws_redis.get(f"canvas:{art_id}") is None
 
 def test_kick_closes_all_connections_of_user():
     manager = ConnectionManager()
@@ -306,9 +340,9 @@ def test_member_leaves_while_connected(ws_client):
         assert owner.receive_json() == {"type": "count", "content": 1}
         assert client.get(f"/projects/{art_id}", headers = auth_header()).status_code == 200
 
-def test_paint_during_save_stays_changed(monkeypatch):
+def test_paint_during_save_stays_changed(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
-    manager.canvases[1] = bytearray(4)
+    set_ws_redis.set("canvas:1", bytes(4))
     manager.changed.add(1)
     saved = []
 
@@ -323,11 +357,11 @@ def test_paint_during_save_stays_changed(monkeypatch):
     assert saved == [bytes(4)]
     assert 1 in manager.changed
 
-def test_rejoin_during_last_save(monkeypatch):
+def test_rejoin_during_last_save(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
     leaving, newcomer = FakeMember(), FakeMember()
     manager.rooms[1] = {leaving: "A"}
-    manager.canvases[1] = bytearray(b"\x05")
+    set_ws_redis.set("canvas:1", b"\x05")
 
     #마지막 사람이 나가며 저장하는 동안 새 사람이 들어옴
     async def fake_run(func, art_id, data):
@@ -337,7 +371,7 @@ def test_rejoin_during_last_save(monkeypatch):
 
     #방과 보관본이 그대로 남음
     assert set(manager.rooms[1]) == {newcomer}
-    assert manager.canvases[1] == bytearray(b"\x05")
+    assert set_ws_redis.get("canvas:1") == b"\x05"
 
 #주기 저장을 짧게: ws_client보다 먼저 적용돼야 서버 시작 때부터 짧은 주기로 돎
 @pytest.fixture
@@ -385,34 +419,65 @@ def test_canvas_resent_periodically(fast_sync, ws_client):
         else:
             pytest.fail("주기 canvas가 오지 않음")
 
-def test_sync_when_room_disappears():
+def test_sync_when_room_disappears(set_ws_redis):
     manager = ConnectionManager()
 
     #첫 방에 보내는 동안 두 번째 방이 비어 정리됨
     async def remove_second_room():
         manager.rooms.pop(2, None)
-        manager.canvases.pop(2, None)
+        set_ws_redis.delete("canvas:2")
 
     first = FakeMember(remove_second_room)
     manager.rooms[1] = {first: "A"}
     manager.rooms[2] = {FakeMember(): "B"}
-    manager.canvases[1] = bytearray(1)
-    manager.canvases[2] = bytearray(1)
+    set_ws_redis.set("canvas:1", bytes(1))
+    set_ws_redis.set("canvas:2", bytes(1))
 
     #에러 없이 끝나야 함
     asyncio.run(manager.sync_all())
     assert first.received[0]["type"] == "canvas"
 
-def test_sync_when_own_room_disappears():
+def test_sync_when_own_room_disappears(set_ws_redis):
     manager = ConnectionManager()
 
     #같은 방의 첫 사람에게 보내는 동안 그 방이 정리됨
     async def remove_room():
         manager.rooms.pop(1, None)
-        manager.canvases.pop(1, None)
+        set_ws_redis.delete("canvas:1")
 
     manager.rooms[1] = {FakeMember(remove_room): "A", FakeMember(): "B"}
-    manager.canvases[1] = bytearray(1)
+    set_ws_redis.set("canvas:1", bytes(1))
 
     #에러 없이 끝나야 함
     asyncio.run(manager.sync_all())
+
+def test_paint_writes_one_byte():
+    manager = ConnectionManager()
+    redis_sync = redis.Redis.from_url(TEST_REDIS_URL)
+    redis_sync.set("canvas:1", bytes(6))
+
+    #(x=1, y=1), 가로 3칸 -> 위치 4에 색 번호 5 (글자 "5"가 아니라 숫자 5 한 바이트)
+    asyncio.run(manager.paint(1, 1, 1, 3, 5))
+    assert redis_sync.get("canvas:1") == b"\x00\x00\x00\x00\x05\x00"
+    assert 1 in manager.changed
+    redis_sync.close()
+
+def test_missing_canvas_is_skipped(monkeypatch, set_ws_redis):
+    manager = ConnectionManager()
+    member = FakeMember()
+    manager.rooms[1] = {member: "A"}
+    manager.changed.add(1)
+    ran = []
+
+    async def fake_run(func, art_id, data):
+        ran.append(data)
+    monkeypatch.setattr("api.ws.run_in_threadpool", fake_run)
+
+    #Redis에 보관본이 없으면(방이 정리됨) 동기화·저장 모두 에러 없이 건너뜀
+    #한 이벤트 루프에서 실행 (비동기 Redis 클라이언트의 연결은 만든 루프에서만 쓸 수 있음)
+    async def both():
+        await manager.sync_all()
+        await manager.save(1)
+    asyncio.run(both())
+    assert member.received == []
+    assert ran == []

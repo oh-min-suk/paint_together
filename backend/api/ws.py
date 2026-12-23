@@ -12,6 +12,7 @@ from db.models import Arts, ArtContent
 from schemas.ws import PaintMessage
 from db.color_util import get_base_color
 from db.session import SessionLocal
+from db.redis_client import redis_client
 
 SAVE_INTERVAL = 5
 SYNC_INTERVAL = 300
@@ -21,19 +22,21 @@ router = APIRouter()
 class ConnectionManager():
     def __init__(self):
         self.rooms:Dict[int,Dict[WebSocket,str]] = {}
-        self.canvases:Dict[int,bytearray] = {}
         self.changed:Set[int] = set()
 
     #연결 수락 후 room에 추가
     async def connect(self, user_id, art_id, websocket, painted):
+        
         if art_id not in self.rooms:
             #방 생성
             self.rooms[art_id] = {}
             self.rooms[art_id][websocket] = user_id
-            self.canvases[art_id] = bytearray(painted)
         else:
             #방에 추가
             self.rooms[art_id][websocket] = user_id
+        
+        #redis에 최신본 저장
+        await redis_client.set(get_key(art_id,"canvas"), painted, nx = True)
         
         #이미지 최신본 전달
         await self.send_canvas(art_id, websocket)
@@ -55,7 +58,7 @@ class ConnectionManager():
             #저장 도중 신규 사용자 들어온 경우 처리
             if(len(room) == 0):
                 self.rooms.pop(art_id,None)
-                self.canvases.pop(art_id,None)
+                await redis_client.delete(get_key(art_id,"canvas"))
                 return
         
         #방 참가자 수 전달
@@ -66,8 +69,10 @@ class ConnectionManager():
     #DB에 canvas 저장
     async def save(self, art_id):
         self.changed.discard(art_id)
-        result = bytes(self.canvases[art_id])
-        await run_in_threadpool(save_canvas, art_id, result)
+        #애초에 bytes로 전송됨
+        result = await redis_client.get(get_key(art_id,"canvas"))
+        if result is not None:
+            await run_in_threadpool(save_canvas, art_id, result)
     
     #변화 내용 전체 저장        
     async def save_all(self):
@@ -97,7 +102,9 @@ class ConnectionManager():
 
     #최신 작업물 사용자에게 전달
     async def send_canvas(self, art_id, websocket):
-        canvas = bytes(self.canvases[art_id])
+        canvas = await redis_client.get(get_key(art_id,"canvas"))
+        if canvas is None:
+            raise KeyError()
         canvas = base64.b64encode(canvas).decode('utf-8')
         message = {"type":"canvas", "content":canvas}
         await websocket.send_json(message)
@@ -130,8 +137,7 @@ class ConnectionManager():
     #색칠하기
     async def paint(self, art_id, x, y, width, color):
         loc = y * width + x
-        canvas = self.canvases[art_id]
-        canvas[loc] = color
+        await redis_client.setrange(get_key(art_id,"canvas"), loc, color.to_bytes(1))
         self.changed.add(art_id)
     
     #작품에서 제외된 사용자 내보내기
@@ -168,6 +174,9 @@ def save_canvas(art_id, result):
     session.close()
 
 manager = ConnectionManager()
+
+def get_key(art_id, job):
+    return f"{job}:{art_id}"
 
 @router.websocket("/ws/projects/{art_id}")
 async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends(get_db)):

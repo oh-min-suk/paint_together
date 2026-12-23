@@ -6,6 +6,7 @@ from api.previews import router as image_router
 from api.users import router as user_router
 from api.ws import router as web_router
 from api.ws import manager
+from db.redis_client import redis_client
 
 
 #서버 시작 및 종료 시 실행할 것 지정
@@ -32,6 +33,9 @@ async def lifespan(app: FastAPI):
         await sync_routine
     except asyncio.CancelledError:
         print("cancel sync success")
+        
+    #redis 종료
+    await redis_client.aclose()
 
 app = FastAPI(lifespan = lifespan)
 

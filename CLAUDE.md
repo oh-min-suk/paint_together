@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-5단계까지 완료·병합(PR #5 `189c7cb`). 6단계 진행 중(`feature/web_socket`, ④ 칠하기 전달 중 4-4a까지 커밋 `19ac742`, 다음은 4-4b). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 47개 통과(2026-12-20)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+5단계까지 완료·병합(PR #5 `189c7cb`). 6단계 진행 중(`feature/web_socket`, ④ 칠하기 전달 완료, ⑤ 메모리 단계(5-1~5-4)까지 완료, 마지막 커밋 `2197a8f`, 다음은 Redis). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 58개 통과(2026-12-23)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -126,9 +126,15 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - 메시지는 `{"type", "content"}`로 통일(2026-12-19): `paint`(content=`x`·`y`·`color`, 0=지우기), `count`, `canvas`(base64), `error`. 모델은 `schemas/ws.py`.
 - 4-1~4-3 완료(커밋 `b650b8c`): 검증(범위·색 번호, 실패 시 `error` 전송 후 연결 유지), `canvases`(`art_id`→`bytearray`)에 보관, 입장 시 `canvas` 먼저 전송 후 `count`, 방이 비면 `save_canvas`로 DB 저장 후 보관본 삭제. 테스트는 `api.ws.SessionLocal`을 테스트용으로 교체(직접 만드는 세션은 `dependency_overrides`가 안 먹힘).
 - 4-4a 완료(커밋 `19ac742`, 47개 통과): `broadcast`는 방의 복사본을 돌고 `WebSocketDisconnect`·`RuntimeError`(이미 닫힌 연결의 `WebSocketDisconnected`)를 건너뜀, `disconnect`는 "비었는지 확인 → 정리하고 return" 후에만 인원 알림(확인과 정리 사이에 `await` 없음). 테스트는 `FakeMember`로 끊긴 연결·도중 입장·동시 퇴장을 재현.
-- 동기화(2026-12-19 사용자 제안): 약 5분(상수)마다 방 전체에 `canvas` 전송을 ⑤의 DB 주기 저장과 함께 구현.
-- **다음 세션**: 4-4b(접속 중 "참여 그만두기"를 한 사람의 연결, 마지막 참여자면 그림이 삭제되어 저장 대상이 없어짐) 흐름부터 설명 → ⑤.
-- 이해 확인: 지역 변수는 접속마다 따로, 칠한 상태는 `manager`에서 공유, `await`는 기다리는 동안 양보, Pydantic은 모르는 필드를 버림, `bytes`는 수정 불가·`bytearray`는 가능, `async def`는 `await` 없이 부르면 실행되지 않음(`never awaited` 경고는 버그), `copy()`는 상자만 복사하고 연결 객체는 같음, 확인과 정리 사이에 `await`가 있으면 다른 함수가 끼어듦.
+- 4-4b 완료(커밋 `07eb103`~`d4c0e65`): `save_canvas`는 그림이 이미 삭제됐으면 건너뜀. `rooms`는 `{art_id: {연결: user_id}}`. `kick(art_id, user_id)`는 그 사용자의 연결을 모두 복사본으로 돌며 `1008`로 `close`만 하고, 정리는 끊긴 쪽 `join_room`의 `disconnect`가 함. `leave_art`는 `async def`, DB 작업(commit 포함)은 `remove_link`로 분리해 `run_in_threadpool` → commit 성공 후 `kick`(`api/projects.py`가 `api.ws.manager` import).
+- ⑤ 5-1(`31a5d0d`): `changed`(바뀐 그림 `set`), `paint`가 추가. `save(art_id)`는 `changed`에서 **먼저** 빼고 → `bytes` 복사 → `run_in_threadpool(save_canvas, ...)`(모듈 함수, `painted`·`last_edit` 갱신). `disconnect`는 빈 방을 지우지 않은 채 저장하고, 저장 뒤에도 비어 있을 때만 방·보관본 삭제.
+- 5-2(`e240fd2`): `SAVE_INTERVAL = 5`, `save_all`(복사본, 실패 시 `print` 후 `changed`에 다시 넣음), `save_loop`. `api/api.py`의 `lifespan`에서 `create_task`로 시작, 종료 시 `cancel` → `await`(`CancelledError` 잡음) → `finally`에서 `save_all`.
+- 5-3(`2197a8f`): `SYNC_INTERVAL = 300`, `sync_all`은 모든 방·접속자 복사본을 돌며 `send_canvas`(보내기 직전에 새로 복사해야 옛 canvas로 덮지 않음). 방이 없으면 `continue`, 보내는 도중 사라지면(`KeyError`) `break`, 끊긴 연결은 건너뜀. `lifespan`에서 시작·취소.
+- 5-4 실험 완료: Ctrl+C(`SIGINT`)는 `lifespan` 종료와 `disconnect` 저장이 돌아 남고, `kill -9`(`SIGKILL`)는 마지막 저장 이후 칠하기가 사라짐을 확인 → Redis 필요성.
+- 테스트(`tests/test_ws.py`): `FakeMember`(`send_json`·`close`, `on_send`·`on_close` 훅)로 끼어들기 재현, `fast_save`·`fast_sync` fixture는 `ws_client`보다 먼저 받아야 함. 테스트 쪽 `ws.send_json`은 TestClient의 블로킹 함수라 `await` 없음.
+- 나중에 할 일(2026-12-23 결정): 같은 칸을 거의 동시에 칠하면 두 `broadcast`가 `await` 사이에 섞여 사람마다 받는 순서가 달라질 수 있음(서버 보관본은 나중 처리된 쪽). 5분 주기 `canvas`가 바로잡음. 방마다 `asyncio.Lock`으로 칠하기 반영·전송을 하나씩 처리해 해결 예정.
+- **다음 세션**: Redis 교체. Redis가 무엇이고 왜 맞는지 설명부터 → 설치 → 연결 확인 → 보관본(`canvases`)·`changed` 옮기기. 그 뒤 ⑥ 채팅·캐릭터 이동.
+- 이해 확인: 지역 변수는 접속마다 따로, 칠한 상태는 `manager`에서 공유, `await`는 기다리는 동안 양보, Pydantic은 모르는 필드를 버림, `bytes`는 수정 불가·`bytearray`는 가능, `async def`는 `await` 없이 부르면 실행되지 않음(`never awaited` 경고는 버그), `copy()`는 상자만 복사하고 연결 객체는 같음, 확인과 정리 사이에 `await`가 있으면 다른 함수가 끼어듦, `kick` 후 정리는 끊긴 쪽 `disconnect`가 함, `async def`는 백그라운드가 아니라 이벤트 루프에서 돎(일반 DB 함수는 스레드로), 스레드에는 고정된 복사본만 넘김, 백그라운드 작업은 예외가 나면 조용히 죽음, 강제 종료 시 최대 5초치 손실.
 
 ### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
 
