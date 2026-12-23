@@ -10,6 +10,7 @@ from api.ws import ConnectionManager
 import api.ws
 import redis
 import redis.asyncio
+from redis.exceptions import RedisError
 from config.settings import TEST_REDIS_URL
 from db.color_seed import seed_colors
 
@@ -343,7 +344,7 @@ def test_member_leaves_while_connected(ws_client):
 def test_paint_during_save_stays_changed(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
     set_ws_redis.set("canvas:1", bytes(4))
-    manager.changed.add(1)
+    set_ws_redis.sadd("changed", 1)
     saved = []
 
     #DB에 저장하는 동안 다른 사람이 칠함
@@ -355,7 +356,7 @@ def test_paint_during_save_stays_changed(monkeypatch, set_ws_redis):
 
     #저장한 것은 칠하기 전 상태이므로, 다음 저장 대상에 남아 있어야 함
     assert saved == [bytes(4)]
-    assert 1 in manager.changed
+    assert set_ws_redis.sismember("changed", 1)
 
 def test_rejoin_during_last_save(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
@@ -451,22 +452,21 @@ def test_sync_when_own_room_disappears(set_ws_redis):
     #에러 없이 끝나야 함
     asyncio.run(manager.sync_all())
 
-def test_paint_writes_one_byte():
+def test_paint_writes_one_byte(set_ws_redis):
     manager = ConnectionManager()
-    redis_sync = redis.Redis.from_url(TEST_REDIS_URL)
+    redis_sync = set_ws_redis
     redis_sync.set("canvas:1", bytes(6))
 
     #(x=1, y=1), 가로 3칸 -> 위치 4에 색 번호 5 (글자 "5"가 아니라 숫자 5 한 바이트)
     asyncio.run(manager.paint(1, 1, 1, 3, 5))
     assert redis_sync.get("canvas:1") == b"\x00\x00\x00\x00\x05\x00"
-    assert 1 in manager.changed
-    redis_sync.close()
+    assert redis_sync.sismember("changed", 1)
 
 def test_missing_canvas_is_skipped(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
     member = FakeMember()
     manager.rooms[1] = {member: "A"}
-    manager.changed.add(1)
+    set_ws_redis.sadd("changed", 1)
     ran = []
 
     async def fake_run(func, art_id, data):
@@ -481,3 +481,60 @@ def test_missing_canvas_is_skipped(monkeypatch, set_ws_redis):
     asyncio.run(both())
     assert member.received == []
     assert ran == []
+
+def test_unsaved_changes_survive_restart(set_ws_redis):
+    #서버가 죽기 전: 칠한 그림이 Redis에 있고 DB에 저장되지 않음 (changed에 남아 있음)
+    art_id = request_helper("cat").json()["art_id"]
+    painted = bytearray(1200)
+    painted[2*40 + 3] = 5
+    set_ws_redis.set(f"canvas:{art_id}", bytes(painted))
+    set_ws_redis.sadd("changed", art_id)
+
+    #서버를 다시 켠 상황: 메모리가 비어 있는 새 manager가 주기 저장을 한 번 실행
+    restarted = ConnectionManager()
+    asyncio.run(restarted.save_all())
+
+    saved = client.get(f"/projects/{art_id}/content", headers = auth_header()).json()["painted"]
+    assert base64.b64decode(saved) == painted
+    assert set_ws_redis.scard("changed") == 0
+
+def test_save_failure_keeps_changed(monkeypatch, set_ws_redis):
+    manager = ConnectionManager()
+    set_ws_redis.set("canvas:1", bytes(4))
+    set_ws_redis.sadd("changed", 1)
+
+    #DB 저장 실패 -> 다음 주기에 다시 시도하도록 목록에 남아야 함
+    async def broken(func, art_id, data):
+        raise RuntimeError("db down")
+    monkeypatch.setattr("api.ws.run_in_threadpool", broken)
+    asyncio.run(manager.save_all())
+
+    assert set_ws_redis.sismember("changed", 1)
+
+#일부 명령만 실패하는 가짜 Redis: 목록 읽기는 되는데 이후 명령은 끊긴 상황
+class BrokenRedis:
+    async def smembers(self, key):
+        return {b"1"}
+
+    async def get(self, key):
+        raise RedisError("redis down")
+
+    async def srem(self, key, *values):
+        raise RedisError("redis down")
+
+    async def sadd(self, key, *values):
+        raise RedisError("redis down")
+
+def test_save_all_survives_redis_failure(monkeypatch):
+    monkeypatch.setattr("api.ws.redis_client", BrokenRedis())
+    #저장 중 Redis가 끊겨도 save_all은 에러를 밖으로 내보내지 않음 (내보내면 save_loop가 죽음)
+    asyncio.run(ConnectionManager().save_all())
+
+def test_sync_all_survives_redis_failure(monkeypatch):
+    monkeypatch.setattr("api.ws.redis_client", BrokenRedis())
+    manager = ConnectionManager()
+    member = FakeMember()
+    manager.rooms[1] = {member: "A"}
+    #동기화 중 Redis가 끊겨도 sync_all은 에러를 밖으로 내보내지 않음
+    asyncio.run(manager.sync_all())
+    assert member.received == []

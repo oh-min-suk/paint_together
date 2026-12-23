@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 import base64
 from datetime import datetime, timezone
 import asyncio
+from redis.exceptions import RedisError
 
 from api.auth import get_participant_art, get_user_by_token
 from db.session import get_db
@@ -16,13 +17,13 @@ from db.redis_client import redis_client
 
 SAVE_INTERVAL = 5
 SYNC_INTERVAL = 300
+CHANGED_KEY = "changed"
 
 router = APIRouter()
 
 class ConnectionManager():
     def __init__(self):
         self.rooms:Dict[int,Dict[WebSocket,str]] = {}
-        self.changed:Set[int] = set()
 
     #연결 수락 후 room에 추가
     async def connect(self, user_id, art_id, websocket, painted):
@@ -68,7 +69,7 @@ class ConnectionManager():
     
     #DB에 canvas 저장
     async def save(self, art_id):
-        self.changed.discard(art_id)
+        await redis_client.srem(CHANGED_KEY, art_id)
         #애초에 bytes로 전송됨
         result = await redis_client.get(get_key(art_id,"canvas"))
         if result is not None:
@@ -76,13 +77,25 @@ class ConnectionManager():
     
     #변화 내용 전체 저장        
     async def save_all(self):
-        for art_id in set(self.changed):
+        #변화내용 있는 작품 모두 조회
+        try:
+            arts = await redis_client.smembers(CHANGED_KEY)
+        except RedisError:
+            return
+        
+        arts = [int(art_id) for art_id in arts]
+        
+        #DB에 저장, 실패시 다음 저장 타이밍에 저장되게함
+        for art_id in arts:
             try:
                 await self.save(art_id)
             except Exception as e:
                 print(e)
-                self.changed.add(art_id)
-    
+                try:
+                    await redis_client.sadd(CHANGED_KEY,art_id)
+                except RedisError:
+                    pass
+                
     async def save_loop(self):
         while True:
             await asyncio.sleep(SAVE_INTERVAL)
@@ -102,7 +115,10 @@ class ConnectionManager():
 
     #최신 작업물 사용자에게 전달
     async def send_canvas(self, art_id, websocket):
-        canvas = await redis_client.get(get_key(art_id,"canvas"))
+        try:
+            canvas = await redis_client.get(get_key(art_id,"canvas"))
+        except RedisError:
+            raise
         if canvas is None:
             raise KeyError()
         canvas = base64.b64encode(canvas).decode('utf-8')
@@ -123,6 +139,8 @@ class ConnectionManager():
                     await self.send_canvas(art_id, websocket)
                 except KeyError:
                     break
+                except RedisError:
+                    break
                 except WebSocketDisconnect:
                     continue
                 except RuntimeError:
@@ -138,7 +156,7 @@ class ConnectionManager():
     async def paint(self, art_id, x, y, width, color):
         loc = y * width + x
         await redis_client.setrange(get_key(art_id,"canvas"), loc, color.to_bytes(1))
-        self.changed.add(art_id)
+        await redis_client.sadd(CHANGED_KEY, art_id)
     
     #작품에서 제외된 사용자 내보내기
     async def kick(self, art_id, user_id):
@@ -156,7 +174,7 @@ class ConnectionManager():
                 continue
             except RuntimeError:
                 continue
-    #저장
+#저장
 def save_canvas(art_id, result):
     session = SessionLocal()
     paint = session.get(ArtContent, art_id)

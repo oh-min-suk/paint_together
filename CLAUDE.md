@@ -22,9 +22,11 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-5단계까지 완료·병합(PR #5 `189c7cb`). 6단계 진행 중(`feature/web_socket`, ④ 칠하기 전달 완료, ⑤ 메모리 단계(5-1~5-4)까지 완료, 마지막 커밋 `2197a8f`, 다음은 Redis). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`(PostgreSQL 필요)와 `test_images.py`(DB 불필요), 전체 58개 통과(2026-12-23)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+5단계까지 완료·병합(PR #5 `189c7cb`). 6단계 진행 중(`feature/web_socket`, ④ 칠하기 전달 완료, ⑤ 메모리 단계(5-1~5-4) 완료, Redis 교체 R-1~R-3 완료(R-4 `kill -9` 재실험은 건너뜀, 테스트로 대체), 마지막 커밋 `8784c82`, 다음은 ⑥ 채팅·캐릭터 이동). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`(PostgreSQL·Redis 필요)와 `test_images.py`(DB 불필요), 전체 64개 통과(2026-12-24)이며 `backend/`에서 `python -m pytest`로 실행합니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
+
+Redis: Homebrew `redis`, 개발용 0번·테스트용 1번(`.env`의 `REDIS_URL`·`TEST_REDIS_URL`), `db/redis_client.py`의 `redis_client`(비동기). 배터리 때문에 `brew services run redis` / `stop`을 씁니다.
 
 DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개), 테스트용 `paint_together_test`(`.env`의 `TEST_DATABASE_URL`). `alembic` 명령은 `backend/`에서 실행하며, DB 주소는 `migrations/env.py`가 `.env`에서 읽어 덮어씁니다. 배터리 때문에 `brew services start` 대신 필요할 때만 `run` / `stop`을 씁니다.
 
@@ -133,8 +135,12 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - 5-4 실험 완료: Ctrl+C(`SIGINT`)는 `lifespan` 종료와 `disconnect` 저장이 돌아 남고, `kill -9`(`SIGKILL`)는 마지막 저장 이후 칠하기가 사라짐을 확인 → Redis 필요성.
 - 테스트(`tests/test_ws.py`): `FakeMember`(`send_json`·`close`, `on_send`·`on_close` 훅)로 끼어들기 재현, `fast_save`·`fast_sync` fixture는 `ws_client`보다 먼저 받아야 함. 테스트 쪽 `ws.send_json`은 TestClient의 블로킹 함수라 `await` 없음.
 - 나중에 할 일(2026-12-23 결정): 같은 칸을 거의 동시에 칠하면 두 `broadcast`가 `await` 사이에 섞여 사람마다 받는 순서가 달라질 수 있음(서버 보관본은 나중 처리된 쪽). 5분 주기 `canvas`가 바로잡음. 방마다 `asyncio.Lock`으로 칠하기 반영·전송을 하나씩 처리해 해결 예정.
-- **다음 세션**: Redis 교체. Redis가 무엇이고 왜 맞는지 설명부터 → 설치 → 연결 확인 → 보관본(`canvases`)·`changed` 옮기기. 그 뒤 ⑥ 채팅·캐릭터 이동.
-- 이해 확인: 지역 변수는 접속마다 따로, 칠한 상태는 `manager`에서 공유, `await`는 기다리는 동안 양보, Pydantic은 모르는 필드를 버림, `bytes`는 수정 불가·`bytearray`는 가능, `async def`는 `await` 없이 부르면 실행되지 않음(`never awaited` 경고는 버그), `copy()`는 상자만 복사하고 연결 객체는 같음, 확인과 정리 사이에 `await`가 있으면 다른 함수가 끼어듦, `kick` 후 정리는 끊긴 쪽 `disconnect`가 함, `async def`는 백그라운드가 아니라 이벤트 루프에서 돎(일반 DB 함수는 스레드로), 스레드에는 고정된 복사본만 넘김, 백그라운드 작업은 예외가 나면 조용히 죽음, 강제 종료 시 최대 5초치 손실.
+- Redis 교체(2026-12-24): R-1 설치·연결 확인(`redis==8.2.1`), R-2 보관본을 Redis로(`canvas:{art_id}` 키, `set(nx=True)`로 없을 때만 생성, `setrange`로 칸 1바이트 수정 — 값은 `color.to_bytes(1)`이어야 하며 정수를 그냥 넘기면 글자 `"5"`가 저장됨, 없는 키에 `setrange`하면 0으로 채운 가짜 값이 생김, `get`이 `None`이면 방이 정리된 것), R-3 `changed`를 Redis `set`(키 `changed`, `sadd`·`srem`·`smembers`, 값은 `bytes`라 `int` 변환)으로. `rooms`(연결 객체)는 메모리에 둠.
+- R-3 완료(64개 통과): `save_all`은 `smembers` 실패 시 그 주기를 건너뛰고, 저장 실패(Redis·DB 모두) 시 `print` 후 `changed`에 다시 넣되 그것마저 실패해도 `pass`. `sync_all`도 `RedisError`를 잡음. 원칙: 백그라운드 루프(`save_loop`·`sync_loop`)는 예외가 밖으로 나가면 조용히 죽으므로 Redis·DB 실패는 그 주기만 건너뛰고 다음에 재시도. `redis.exceptions.ConnectionError`는 내장 `ConnectionError`와 다른 클래스(부모 `RedisError`).
+- 테스트 규칙(Redis): `set_ws_redis` fixture(autouse)가 `api.ws`·`api.api`의 `redis_client`를 테스트용 1번으로 교체하고 전후에 비움. 동기 클라이언트로 값을 넣고 확인, 비동기 클라이언트는 한 `asyncio.run` 안에서만 사용. TestClient는 `with ws:`를 나갈 때 서버 작업을 취소하므로 정리 결과를 확인하려면 `wait_until`로 기다린 뒤 나가야 하고, 서버가 먼저 닫은 연결은 `ws.close()`를 불러야 서버가 끊김을 앎. `BrokenRedis` 가짜로 Redis 실패 재현.
+- 나중에 할 일(2026-12-24, 배포 12단계 때 Redis 설정과 함께): 서버가 비정상 종료되면 `disconnect`가 안 돌아 `canvas:{art_id}` 고아 키가 Redis에 남음(내용은 DB와 같아 틀리지는 않음). 해결안 A: TTL — 칠할 때만 갱신하면 **접속만 하고 있는 방의 키가 만료**돼 `setrange`가 가짜 키를 만드는 문제가 생기므로, 접속자가 있는 방은 `sync_all` 등에서 주기적으로 갱신해야 함. 해결안 B: 시작 때 `save_all` 뒤 방이 없는 그림의 키 삭제 — 정리하는 순간 입장하면 `connect`의 `set`과 `send_canvas`의 `get` 사이에서 키가 사라지는 경쟁이 있음. 사용자는 B를 선호, 둘의 경쟁 상황을 따져 보고 결정.
+- **다음 세션**: R-2·R-3 커밋 확인 후 ⑥ 채팅·캐릭터 이동(채팅 → 이동 순서, 설명은 흐름 → 범위 → 명세).
+- 이해 확인: 지역 변수는 접속마다 따로, 칠한 상태는 `manager`에서 공유, `await`는 기다리는 동안 양보, Pydantic은 모르는 필드를 버림, `bytes`는 수정 불가·`bytearray`는 가능, `async def`는 `await` 없이 부르면 실행되지 않음(`never awaited` 경고는 버그), `copy()`는 상자만 복사하고 연결 객체는 같음, 확인과 정리 사이에 `await`가 있으면 다른 함수가 끼어듦, `kick` 후 정리는 끊긴 쪽 `disconnect`가 함, `async def`는 백그라운드가 아니라 이벤트 루프에서 돎(일반 DB 함수는 스레드로), 스레드에는 고정된 복사본만 넘김, 백그라운드 작업은 예외가 나면 조용히 죽음, 강제 종료 시 최대 5초치 손실, Redis는 서버와 별도 프로세스라 FastAPI가 죽어도 남음(서버를 켜는 일은 lifespan이 아니라 사용자), `rooms`를 Redis에 못 두는 이유(연결 객체).
 
 ### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
 
