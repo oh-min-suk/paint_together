@@ -30,6 +30,20 @@ def wait_until(condition, timeout = 3):
         time.sleep(0.05)
     pytest.fail("서버 정리가 끝나지 않음")
 
+#서버가 전달하는 칠하기 메시지: 보낸 사람(user_id)이 content 안에 붙음
+def delivered(message, user_id = "tester"):
+    return {"type": message["type"], "content": {**message["content"], "user_id": user_id}}
+
+#입장한 사람이 canvas 다음에 받는 것: positions, 본인 위치 move, count
+def skip_entry(ws):
+    for _ in range(3):
+        ws.receive_json()
+
+#이미 있던 사람이 다른 사람의 입장 때 받는 것: 그 사람의 위치 move, count
+def skip_joined(ws):
+    for _ in range(2):
+        ws.receive_json()
+
 def get_token(user_id:str = "tester"):
     return auth_header(user_id)["Authorization"].removeprefix("Bearer ")
 
@@ -69,22 +83,25 @@ def test_join_room_and_broadcast(ws_client):
     with ws_client.websocket_connect(f"/ws/projects/{art_id}") as first:
         first.send_text(get_token())
         assert receive_canvas(first) == bytes(1200)
+        assert first.receive_json() == {"type": "positions", "content": {"tester": {"x": 0, "y": 0}}}
+        assert first.receive_json() == {"type": "move", "content": {"user_id": "tester", "x": 0, "y": 0}}
         assert first.receive_json() == {"type": "count", "content": 1}
 
         with ws_client.websocket_connect(f"/ws/projects/{art_id}") as second:
             second.send_text(get_token())
             assert receive_canvas(second) == bytes(1200)
-            assert first.receive_json() == {"type": "count", "content": 2}
-            assert second.receive_json() == {"type": "count", "content": 2}
+            skip_entry(second)
+            skip_joined(first)
 
             #한 명이 보내면 둘 다 받음
             paint = {"type": "paint", "content": {"x": 3, "y": 2, "color": 5}}
             second.send_json(paint)
-            assert first.receive_json() == paint
-            assert second.receive_json() == paint
+            assert first.receive_json() == delivered(paint)
+            assert second.receive_json() == delivered(paint)
 
-        #나가면 남은 사람에게 알림
-        assert first.receive_json() == {"type": "count", "content": 1}
+            #나가면 남은 사람에게 알림 (TestClient는 with를 나갈 때 서버 작업을 취소하므로 안에서 닫고 받음)
+            second.close()
+            assert first.receive_json() == {"type": "count", "content": 1}
 
 def test_join_room_rejected(ws_client):
     art_id = request_helper("cat").json()["art_id"]
@@ -120,7 +137,7 @@ def test_paint_validation(ws_client):
     with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
         ws.send_text(get_token())
         receive_canvas(ws)
-        ws.receive_json()
+        skip_entry(ws)
 
         for wrong in wrong_messages:
             ws.send_json(wrong)
@@ -133,11 +150,11 @@ def test_paint_validation(ws_client):
         #에러 뒤에도 연결이 유지되고, 지우기(0)와 마지막 칸은 허용
         for valid in [paint_with(color = 0), paint_with(x = 39, y = 29)]:
             ws.send_json(valid)
-            assert ws.receive_json() == valid
+            assert ws.receive_json() == delivered(valid)
 
         #모르는 필드는 바깥과 안쪽 모두 전달되지 않음
         ws.send_json({**paint_with(extra = 1), "hack": 1})
-        assert ws.receive_json() == paint
+        assert ws.receive_json() == delivered(paint)
 
 def test_canvas_kept_and_saved(ws_client, set_ws_redis):
     art_id = request_helper("cat").json()["art_id"]
@@ -149,7 +166,7 @@ def test_canvas_kept_and_saved(ws_client, set_ws_redis):
     with ws_client.websocket_connect(url) as first:
         first.send_text(get_token())
         receive_canvas(first)
-        first.receive_json()
+        skip_entry(first)
         first.send_json({"type": "paint", "content": {"x": 3, "y": 2, "color": 5}})
         first.receive_json()
 
@@ -236,6 +253,7 @@ def test_last_two_leave_together(monkeypatch, set_ws_redis):
 
     a, b = FakeMember(), FakeMember(leave_b)
     manager.rooms[1] = {a: "tester", b: "tester"}
+    manager.positions[1] = {}
     set_ws_redis.set("canvas:1", b"\x05")
     asyncio.run(manager.disconnect(1, a))
 
@@ -249,7 +267,7 @@ def test_last_participant_leaves_while_connected(ws_client, set_ws_redis):
     with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
         ws.send_text(get_token())
         receive_canvas(ws)
-        ws.receive_json()
+        skip_entry(ws)
         ws.send_json({"type": "paint", "content": {"x": 3, "y": 2, "color": 5}})
         ws.receive_json()
 
@@ -322,13 +340,13 @@ def test_member_leaves_while_connected(ws_client):
     with ws_client.websocket_connect(url) as owner:
         owner.send_text(get_token())
         receive_canvas(owner)
-        owner.receive_json()
+        skip_entry(owner)
 
         with ws_client.websocket_connect(url) as friend:
             friend.send_text(get_token("friend"))
             receive_canvas(friend)
-            friend.receive_json()
-            owner.receive_json()
+            skip_entry(friend)
+            skip_joined(owner)
 
             #friend가 접속한 채로 참여 그만두기 -> friend만 닫힘
             left = client.delete(f"/projects/{art_id}/participants/me", headers = auth_header("friend"))
@@ -337,8 +355,10 @@ def test_member_leaves_while_connected(ws_client):
                 friend.receive_json()
             assert closed.value.code == 1008
 
-        #남은 사람에게 인원 알림, 그림은 남아 있음
-        assert owner.receive_json() == {"type": "count", "content": 1}
+            #남은 사람에게 나갔다는 알림과 인원 알림, 그림은 남아 있음
+            friend.close()
+            assert owner.receive_json() == {"type": "leave", "content": {"user_id": "friend"}}
+            assert owner.receive_json() == {"type": "count", "content": 1}
         assert client.get(f"/projects/{art_id}", headers = auth_header()).status_code == 200
 
 def test_paint_during_save_stays_changed(monkeypatch, set_ws_redis):
@@ -362,6 +382,7 @@ def test_rejoin_during_last_save(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
     leaving, newcomer = FakeMember(), FakeMember()
     manager.rooms[1] = {leaving: "A"}
+    manager.positions[1] = {}
     set_ws_redis.set("canvas:1", b"\x05")
 
     #마지막 사람이 나가며 저장하는 동안 새 사람이 들어옴
@@ -387,7 +408,7 @@ def test_saved_periodically_while_connected(fast_save, ws_client):
     with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
         ws.send_text(get_token())
         receive_canvas(ws)
-        ws.receive_json()
+        skip_entry(ws)
         ws.send_json({"type": "paint", "content": {"x": 3, "y": 2, "color": 5}})
         ws.receive_json()
 
@@ -554,13 +575,13 @@ def test_chat_delivered_with_sender(ws_client):
     with ws_client.websocket_connect(url) as owner:
         owner.send_text(get_token())
         receive_canvas(owner)
-        owner.receive_json()
+        skip_entry(owner)
 
         with ws_client.websocket_connect(url) as friend:
             friend.send_text(get_token("friend"))
             receive_canvas(friend)
-            friend.receive_json()
-            owner.receive_json()
+            skip_entry(friend)
+            skip_joined(owner)
 
             #보낸 사람 이름은 서버가 붙임: 클라이언트가 이름을 보내도 무시됨
             friend.send_json({"type": "chat", "content": "안녕", "user_id": "tester"})
@@ -575,7 +596,7 @@ def test_chat_text_is_sent_as_is(ws_client):
     with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
         ws.send_text(get_token())
         receive_canvas(ws)
-        ws.receive_json()
+        skip_entry(ws)
 
         #사용자 입력은 가공하지 않고 그대로 전달 (공백만 있는 문장만 거부)
         ws.send_json({"type": "chat", "content": "  안녕  "})
@@ -588,7 +609,7 @@ def test_chat_validation(ws_client):
     with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
         ws.send_text(get_token())
         receive_canvas(ws)
-        ws.receive_json()
+        skip_entry(ws)
 
         #빈 문장, 공백만 있는 문장, 너무 긴 문장, 문자열이 아님, 내용 없음
         for wrong in ["", "   ", "가" * 201, 123, None]:
@@ -609,7 +630,7 @@ def test_chat_is_not_stored(ws_client, set_ws_redis):
     with ws_client.websocket_connect(url) as first:
         first.send_text(get_token())
         receive_canvas(first)
-        first.receive_json()
+        skip_entry(first)
         first.send_json({"type": "chat", "content": "비밀"})
         first.receive_json()
 
@@ -618,4 +639,138 @@ def test_chat_is_not_stored(ws_client, set_ws_redis):
         with ws_client.websocket_connect(url) as late:
             late.send_text(get_token())
             receive_canvas(late)
+            assert late.receive_json()["type"] == "positions"
+            assert late.receive_json()["type"] == "move"
             assert late.receive_json() == {"type": "count", "content": 2}
+
+def test_move_delivered_with_sender(ws_client):
+    art_id = make_shared_art()
+    url = f"/ws/projects/{art_id}"
+
+    with ws_client.websocket_connect(url) as owner:
+        owner.send_text(get_token())
+        receive_canvas(owner)
+        skip_entry(owner)
+
+        with ws_client.websocket_connect(url) as friend:
+            friend.send_text(get_token("friend"))
+            receive_canvas(friend)
+            skip_entry(friend)
+            skip_joined(owner)
+
+            #이동만: 보낸 사람은 서버가 붙이고, 칠하기 저장 대상이 아님
+            friend.send_json({"type": "move", "content": {"x": 7, "y": 4, "user_id": "tester"}})
+            expected = {"type": "move", "content": {"user_id": "friend", "x": 7, "y": 4}}
+            assert owner.receive_json() == expected
+            assert friend.receive_json() == expected
+            assert api.ws.manager.positions[art_id]["friend"] == {"x": 7, "y": 4}
+
+def test_move_does_not_change_canvas(ws_client, set_ws_redis):
+    art_id = request_helper("cat").json()["art_id"]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        skip_entry(ws)
+        ws.send_json({"type": "move", "content": {"x": 3, "y": 2}})
+        ws.receive_json()
+
+        assert set_ws_redis.get(f"canvas:{art_id}") == bytes(1200)
+        assert set_ws_redis.scard("changed") == 0
+
+def test_move_validation(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    error = {"type": "error", "content": "invalid message"}
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        skip_entry(ws)
+
+        #범위 밖(40x30칸), 값 없음, 숫자가 아님, content 없음
+        wrongs = [{"type": "move", "content": {"x": 40, "y": 0}},
+                  {"type": "move", "content": {"x": 0, "y": 30}},
+                  {"type": "move", "content": {"x": -1, "y": 0}},
+                  {"type": "move", "content": {"x": 3}},
+                  {"type": "move", "content": {"x": "a", "y": 1}},
+                  {"type": "move"}]
+        for wrong in wrongs:
+            ws.send_json(wrong)
+            assert ws.receive_json() == error
+
+        #에러 뒤에도 유지되고 마지막 칸은 허용
+        ws.send_json({"type": "move", "content": {"x": 39, "y": 29}})
+        assert ws.receive_json() == {"type": "move", "content": {"user_id": "tester", "x": 39, "y": 29}}
+
+def test_paint_updates_position(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        skip_entry(ws)
+        #입장하면 (0, 0)에서 시작
+        assert api.ws.manager.positions[art_id]["tester"] == {"x": 0, "y": 0}
+
+        ws.send_json({"type": "paint", "content": {"x": 5, "y": 6, "color": 5}})
+        ws.receive_json()
+        assert api.ws.manager.positions[art_id]["tester"] == {"x": 5, "y": 6}
+
+def test_second_tab_keeps_position_and_last_tab_removes_it(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    url = f"/ws/projects/{art_id}"
+
+    with ws_client.websocket_connect(url) as tab1:
+        tab1.send_text(get_token())
+        receive_canvas(tab1)
+        skip_entry(tab1)
+        tab1.send_json({"type": "move", "content": {"x": 5, "y": 6}})
+        tab1.receive_json()
+
+        with ws_client.websocket_connect(url) as tab2:
+            tab2.send_text(get_token())
+            receive_canvas(tab2)
+            skip_entry(tab2)
+            #두 번째 탭이 들어와도 위치가 (0, 0)으로 돌아가지 않음: 기록도, 다른 화면에 알리는 값도
+            assert tab1.receive_json() == {"type": "move", "content": {"user_id": "tester", "x": 5, "y": 6}}
+            tab1.receive_json()
+            assert api.ws.manager.positions[art_id]["tester"] == {"x": 5, "y": 6}
+
+            #탭 하나가 나가도 다른 탭이 남아 있으면 캐릭터 위치는 유지되고 leave도 없음
+            tab2.close()
+            assert tab1.receive_json() == {"type": "count", "content": 1}
+        assert api.ws.manager.positions[art_id]["tester"] == {"x": 5, "y": 6}
+        tab1.close()
+        wait_until(lambda: art_id not in api.ws.manager.rooms)
+
+    #마지막 연결이 나가면 방과 함께 정리됨
+    assert art_id not in api.ws.manager.positions
+
+def test_positions_snapshot_and_leave(ws_client):
+    art_id = make_shared_art()
+    url = f"/ws/projects/{art_id}"
+
+    with ws_client.websocket_connect(url) as owner:
+        owner.send_text(get_token())
+        receive_canvas(owner)
+        skip_entry(owner)
+        owner.send_json({"type": "move", "content": {"x": 7, "y": 4}})
+        owner.receive_json()
+
+        with ws_client.websocket_connect(url) as friend:
+            friend.send_text(get_token("friend"))
+            receive_canvas(friend)
+            #늦게 들어온 사람은 이미 있던 사람의 현재 위치를 한 번에 받음
+            assert friend.receive_json() == {"type": "positions", "content": {
+                "tester": {"x": 7, "y": 4}, "friend": {"x": 0, "y": 0}}}
+            assert friend.receive_json() == {"type": "move", "content": {"user_id": "friend", "x": 0, "y": 0}}
+            assert friend.receive_json() == {"type": "count", "content": 2}
+            #이미 있던 사람은 새로 온 사람의 위치를 받음
+            assert owner.receive_json() == {"type": "move", "content": {"user_id": "friend", "x": 0, "y": 0}}
+            assert owner.receive_json() == {"type": "count", "content": 2}
+
+            #나가면 남은 사람은 leave를 받고, 서버의 위치 기록에서도 사라짐
+            friend.close()
+            assert owner.receive_json() == {"type": "leave", "content": {"user_id": "friend"}}
+            assert owner.receive_json() == {"type": "count", "content": 1}
+        assert "friend" not in api.ws.manager.positions[art_id]

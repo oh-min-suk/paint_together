@@ -13,3 +13,11 @@ class PaintMessage(BaseModel):
 class ChatMessage(BaseModel):
     type:Literal["chat"]
     content:str = Field(min_length = 1, max_length = 200)
+
+class MoveContent(BaseModel):
+    x:int
+    y:int
+
+class MoveMessage(BaseModel):
+    type:Literal["move"]
+    content:MoveContent
