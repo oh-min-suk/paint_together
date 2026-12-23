@@ -538,3 +538,84 @@ def test_sync_all_survives_redis_failure(monkeypatch):
     #동기화 중 Redis가 끊겨도 sync_all은 에러를 밖으로 내보내지 않음
     asyncio.run(manager.sync_all())
     assert member.received == []
+
+#두 사용자(tester, friend)가 같은 그림에 참여한 상태를 만듦
+def make_shared_art():
+    art_id = request_helper("cat").json()["art_id"]
+    invite = client.post(f"/projects/{art_id}/invite", headers = auth_header()).json()["invite_token"]
+    joined = client.post("/projects/join", json = {"invite_token": invite}, headers = auth_header("friend"))
+    assert joined.status_code == 200
+    return art_id
+
+def test_chat_delivered_with_sender(ws_client):
+    art_id = make_shared_art()
+    url = f"/ws/projects/{art_id}"
+
+    with ws_client.websocket_connect(url) as owner:
+        owner.send_text(get_token())
+        receive_canvas(owner)
+        owner.receive_json()
+
+        with ws_client.websocket_connect(url) as friend:
+            friend.send_text(get_token("friend"))
+            receive_canvas(friend)
+            friend.receive_json()
+            owner.receive_json()
+
+            #보낸 사람 이름은 서버가 붙임: 클라이언트가 이름을 보내도 무시됨
+            friend.send_json({"type": "chat", "content": "안녕", "user_id": "tester"})
+            expected = {"type": "chat", "content": {"user_id": "friend", "text": "안녕"}}
+            assert owner.receive_json() == expected
+            #보낸 사람 본인에게도 전달됨
+            assert friend.receive_json() == expected
+
+def test_chat_text_is_sent_as_is(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        ws.receive_json()
+
+        #사용자 입력은 가공하지 않고 그대로 전달 (공백만 있는 문장만 거부)
+        ws.send_json({"type": "chat", "content": "  안녕  "})
+        assert ws.receive_json() == {"type": "chat", "content": {"user_id": "tester", "text": "  안녕  "}}
+
+def test_chat_validation(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    error = {"type": "error", "content": "invalid message"}
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        ws.receive_json()
+
+        #빈 문장, 공백만 있는 문장, 너무 긴 문장, 문자열이 아님, 내용 없음
+        for wrong in ["", "   ", "가" * 201, 123, None]:
+            ws.send_json({"type": "chat", "content": wrong})
+            assert ws.receive_json() == error
+        ws.send_json({"type": "chat"})
+        assert ws.receive_json() == error
+
+        #에러 뒤에도 연결이 유지되고, 200자는 허용
+        ok = "가" * 200
+        ws.send_json({"type": "chat", "content": ok})
+        assert ws.receive_json() == {"type": "chat", "content": {"user_id": "tester", "text": ok}}
+
+def test_chat_is_not_stored(ws_client, set_ws_redis):
+    art_id = request_helper("cat").json()["art_id"]
+    url = f"/ws/projects/{art_id}"
+
+    with ws_client.websocket_connect(url) as first:
+        first.send_text(get_token())
+        receive_canvas(first)
+        first.receive_json()
+        first.send_json({"type": "chat", "content": "비밀"})
+        first.receive_json()
+
+        #채팅은 저장 대상(changed)이 아니고, 나중에 들어온 사람은 이전 대화를 받지 않음
+        assert set_ws_redis.scard("changed") == 0
+        with ws_client.websocket_connect(url) as late:
+            late.send_text(get_token())
+            receive_canvas(late)
+            assert late.receive_json() == {"type": "count", "content": 2}

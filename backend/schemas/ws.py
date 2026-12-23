@@ -9,3 +9,7 @@ class PaintContent(BaseModel):
 class PaintMessage(BaseModel):
     type:Literal["paint"]
     content:PaintContent
+
+class ChatMessage(BaseModel):
+    type:Literal["chat"]
+    content:str = Field(min_length = 1, max_length = 200)

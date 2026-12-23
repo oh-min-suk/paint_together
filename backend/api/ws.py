@@ -10,7 +10,7 @@ from redis.exceptions import RedisError
 from api.auth import get_participant_art, get_user_by_token
 from db.session import get_db
 from db.models import Arts, ArtContent
-from schemas.ws import PaintMessage
+from schemas.ws import PaintMessage, ChatMessage
 from db.color_util import get_base_color
 from db.session import SessionLocal
 from db.redis_client import redis_client
@@ -218,15 +218,26 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
     #사용자마다 broadcast 가능
     while True:
         try:
-            #수신 후 검증
+            #수신 후 json 보냈는지 확인
             msg = await websocket.receive_json()
-            msg = verify_msg(msg, width, height, colors).model_dump()
+            if not isinstance(msg, dict):
+                raise ValueError
             
-            #paint 수행 후 전달
-            content = msg["content"]
-            x,y,color = content["x"], content["y"], content["color"]
-            await manager.paint(art_id, x, y, width, color)
-            await manager.broadcast(art_id, msg)
+            if(msg.get("type") == "paint"):    
+                #형식 검증 후 paint
+                msg = verify_paint(msg, width, height, colors).model_dump()
+                content = msg.get("content")
+                x,y,color = content["x"], content["y"], content["color"]
+                await manager.paint(art_id, x, y, width, color)
+                await manager.broadcast(art_id, msg)
+            
+            elif(msg.get("type") == "chat"):
+                #형식 검증 후 전송
+                msg = verify_chat(msg)
+                msg = {"type": msg.type, "content":{"user_id":user_id, "text":msg.content}}
+                await manager.broadcast(art_id, msg)
+            else:
+                raise ValueError
         except ValueError:
             message = {"type":"error", "content":"invalid message"}
             await websocket.send_json(message)
@@ -246,7 +257,7 @@ def check_access(token, art_id, session):
     return metadata.width, metadata.height, color_table, painted, user.user_id
 
 #색 변경 정보 검증
-def verify_msg(msg, width, height, colors):
+def verify_paint(msg, width, height, colors):
     #형식 검증
     msg = PaintMessage.model_validate(msg)
     content = msg.content
@@ -260,5 +271,9 @@ def verify_msg(msg, width, height, colors):
     
     return msg
         
-    
-    
+def verify_chat(msg):
+    msg = ChatMessage.model_validate(msg)
+    content = msg.content.strip()
+    if(len(content) == 0):
+        raise ValueError
+    return msg
