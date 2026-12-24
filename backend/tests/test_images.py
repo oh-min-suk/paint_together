@@ -5,6 +5,7 @@ from api.api import app
 from PIL import Image
 from io import BytesIO
 from image.quantize_color import get_rgb, distance, quantize_img
+from image.render import to_grid, get_scale, fit_screen, SCREEN_SIZES
 from db.color_seed import seed_colors
 import numpy as np
 
@@ -158,3 +159,46 @@ def test_get_rgb_order_matches():
     num, rgb = get_rgb({5: 0x010203, 2: 0xFFEEDD})
     assert list(num) == [5, 2]
     assert rgb.tolist() == [[1, 2, 3], [255, 238, 221]]
+
+#칠한 그림(bytes) -> (height, width) 격자, 위치는 y*width+x
+def test_to_grid_shape_and_position():
+    width, height = 3, 2
+    data = bytes([1, 2, 3, 4, 5, 6])
+    grid = to_grid(data, width, height)
+    assert grid.shape == (height, width)
+    assert grid.dtype == np.uint8
+    #(x=2, y=0)은 2번째, (x=0, y=1)은 3번째 바이트
+    assert grid[0][2] == 3
+    assert grid[1][0] == 4
+
+def test_to_grid_wrong_length():
+    #칸 수와 길이가 다르면 reshape 전에 거절
+    with pytest.raises(ValueError):
+        to_grid(bytes(5), 3, 2)
+    with pytest.raises(ValueError):
+        to_grid(bytes(7), 3, 2)
+
+#80x60칸: PC는 가로 기준 24배, 폰은 세로 기준 39배
+def test_get_scale():
+    assert get_scale(80, 60, 1920, 1080) == 24
+    assert get_scale(80, 60, 1080, 2340) == 39
+    #나누어떨어지지 않으면 올림 (1080/80 = 13.5 -> 14)
+    assert get_scale(80, 2340, 1080, 2340) == 14
+    #나누어떨어지면 그대로
+    assert get_scale(10, 10, 100, 50) == 10
+
+def test_fit_screen_size_and_center():
+    palette = {1: 0xFF0000, 2: 0x0000FF}
+    #가로 3칸: 가운데 칸만 빨강. 4x4 화면 -> 4배 확대(12x4) 후 가운데 4x4
+    grid = np.array([[2, 1, 2]], dtype = np.uint8)
+    result = fit_screen(grid, palette, 4, 4)
+    assert result.size == (4, 4)
+    arr = np.array(result)
+    #가로 넘침 8픽셀 -> 왼쪽 4픽셀을 잘라 가운데 칸(빨강) 전체가 남음
+    assert (arr == [255, 0, 0]).all()
+
+def test_fit_screen_exact_wallpaper_sizes():
+    palette = {1: 0x000000}
+    grid = np.ones((60, 80), dtype = np.uint8)
+    for screen in SCREEN_SIZES.values():
+        assert fit_screen(grid, palette, *screen).size == screen
