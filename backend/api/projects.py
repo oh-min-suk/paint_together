@@ -1,8 +1,10 @@
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form, Response
 from schemas.project import ProjectCreate, ArtResponse, ArtResponses, ArtPatch, ArtGet, InviteResponse, InviteRequest
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
+from typing import Literal
 from sqlalchemy import select
+from redis import RedisError
 import base64
 import jwt
 
@@ -14,7 +16,9 @@ from image.exception import ImageAreaError
 from db.color_util import get_base_color
 from api.auth import get_current_user, make_token, INVITE_TTL, ALG, get_participant_art
 from config.settings import JWT_SECRET_KEY
-from api.ws import manager
+from api.ws import manager, get_key
+from image.render import SCREEN_SIZES, make_result
+from db.redis_client import redis_client
 
 #Arts와 연결된 API router
 router = APIRouter()
@@ -172,6 +176,34 @@ async def leave_art(user:Participants = Depends(get_current_user),
     await run_in_threadpool(remove_link, session, user, art)
     await manager.kick(art_id, user_id)
 
+@router.get("/projects/{art_id}/download", status_code = 200)
+async def download(size:Literal["phone", "pc"], session:Session = Depends(get_db), art:Arts = Depends(get_participant_art)):
+    #redis에서 최신 그림 읽기
+    result = None
+    try:
+        result = await redis_client.get(get_key(art.art_id, "canvas"))
+    except RedisError:
+        pass
+    #redis에서 읽기 실패한 경우 DB의 그림 읽어옴
+    if result is None:
+        tmp = await run_in_threadpool(session.get,ArtContent, art.art_id)
+        result = tmp.painted
+    #완성 확인
+    if 0 in result:
+        raise HTTPException(status_code = 409, detail = "doesn't completed yet")
+
+    #비율 조절 및 byte 변환
+    base_color = await run_in_threadpool(get_base_color, session)
+    screen_w, screen_h = SCREEN_SIZES[size]
+    img = await run_in_threadpool(make_result,result, art.width, art.height, base_color, screen_w, screen_h)
+    
+    #브라우저가 알아서 처리해줌
+    return Response(
+        content = img,
+        media_type = "image/png",
+        headers = {"Content-Disposition":f'attachment; filename="art_{art.art_id}_{size}.png"'}
+    )
+    
 def remove_link(session:Session , user:Participants, art: Arts):
     #참가 중인 작품에서 본인 제거
     link = session.get(ParticipantsArt, (user.user_id, art.art_id))

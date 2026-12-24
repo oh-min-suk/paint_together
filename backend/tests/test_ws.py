@@ -560,6 +560,80 @@ def test_sync_all_survives_redis_failure(monkeypatch):
     asyncio.run(manager.sync_all())
     assert member.received == []
 
+#연결·칠하기 명령까지 실패하는 가짜 Redis
+class DeadRedis(BrokenRedis):
+    async def set(self, key, value, nx = False):
+        raise RedisError("redis down")
+
+    async def setrange(self, key, offset, value):
+        raise RedisError("redis down")
+
+    async def delete(self, key):
+        raise RedisError("redis down")
+
+def test_disconnect_cleans_room_when_redis_fails(monkeypatch):
+    monkeypatch.setattr("api.ws.redis_client", DeadRedis())
+    manager = ConnectionManager()
+    member = FakeMember()
+    manager.rooms[1] = {member: "A"}
+    manager.positions[1] = {"A": {"x": 0, "y": 0}}
+
+    #저장·목록 복구가 모두 실패해도 에러를 내지 않고 방·위치는 정리
+    asyncio.run(manager.disconnect(1, member))
+    assert 1 not in manager.rooms
+    assert 1 not in manager.positions
+
+def test_disconnect_keeps_canvas_when_db_fails(monkeypatch, set_ws_redis):
+    manager = ConnectionManager()
+    member = FakeMember()
+    manager.rooms[1] = {member: "A"}
+    manager.positions[1] = {"A": {"x": 0, "y": 0}}
+    set_ws_redis.set("canvas:1", bytes([5, 0, 0, 0]))
+    set_ws_redis.sadd("changed", 1)
+
+    async def broken(func, art_id, data):
+        raise RuntimeError("db down")
+    monkeypatch.setattr("api.ws.run_in_threadpool", broken)
+    asyncio.run(manager.disconnect(1, member))
+
+    #방은 정리하되, 최신본은 남기고 다시 저장할 목록에 넣어 둠
+    assert 1 not in manager.rooms
+    assert set_ws_redis.get("canvas:1") == bytes([5, 0, 0, 0])
+    assert set_ws_redis.sismember("changed", 1)
+
+def test_connect_failure_closes_and_cleans(ws_client, monkeypatch):
+    art_id = request_helper("cat").json()["art_id"]
+    monkeypatch.setattr("api.ws.redis_client", DeadRedis())
+
+    #입장 중 Redis가 실패하면 1011로 닫고 방에 유령 연결을 남기지 않음
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == 1011
+        wait_until(lambda: art_id not in api.ws.manager.rooms)
+
+def test_paint_redis_failure_keeps_connection(ws_client, monkeypatch):
+    art_id = request_helper("cat").json()["art_id"]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        skip_entry(ws)
+
+        #입장 뒤 Redis가 꺼짐 -> 칠하기는 에러만 알리고 연결은 유지
+        monkeypatch.setattr("api.ws.redis_client", DeadRedis())
+        ws.send_json({"type": "paint", "content": {"x": 1, "y": 1, "color": 1}})
+        assert ws.receive_json() == {"type": "error", "content": "server_error"}
+
+        #반영되지 않았으니 캐릭터도 그대로
+        assert api.ws.manager.positions[art_id]["tester"] == {"x": 0, "y": 0}
+        chat = {"type": "chat", "content": "still here"}
+        ws.send_json(chat)
+        assert ws.receive_json() == {"type": "chat", "content": {"user_id": "tester", "text": "still here"}}
+        ws.close()
+        wait_until(lambda: art_id not in api.ws.manager.rooms)
+
 #두 사용자(tester, friend)가 같은 그림에 참여한 상태를 만듦
 def make_shared_art():
     art_id = request_helper("cat").json()["art_id"]

@@ -73,16 +73,30 @@ class ConnectionManager():
             message = {"type":"leave", "content":{"user_id": user_id}}
             await self.broadcast(art_id, message)
             
-        #방제거 시 작업물 저장 후 제거
+            
+        #마지막 사람이 나가면 저장 후 방 정리
         if len(room) == 0:
-            await self.save(art_id)
-            #저장 도중 신규 사용자 들어온 경우 처리
-            if(len(room) == 0):
-                self.rooms.pop(art_id,None)
-                self.positions.pop(art_id, None)
-                await redis_client.delete(get_key(art_id,"canvas"))
+            try:
+                await self.save(art_id)
+                #저장에 성공했고 저장 도중 아무도 안 들어왔을 때만 최신본 삭제
+                if len(room) == 0:
+                    await redis_client.delete(get_key(art_id,"canvas"))
+            except Exception as e:
+                #실패하면 최신본은 Redis에 남기고, save_loop가 다시 저장하도록 목록에 넣음
+                print(e)
+                try:
+                    await redis_client.sadd(CHANGED_KEY, art_id)
+                except RedisError:
+                    pass
+            finally:
+                #예외(취소 포함)가 나도 방·위치는 반드시 정리
+                if len(room) == 0:
+                    self.rooms.pop(art_id, None)
+                    self.positions.pop(art_id, None)
+            #저장 도중 아무도 안 들어왔으면 인원 알림 없이 끝
+            if len(room) == 0:
                 return
-        
+
         #방 참가자 수 전달
         cnt = len(self.rooms[art_id])
         message = {"type":"count", "content":cnt}
@@ -242,47 +256,55 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
     
     #인증 통과하면 room에 추가
     session.close()
-    await manager.connect(user_id, art_id, websocket, painted)
     
-    #사용자마다 broadcast 가능
-    while True:
-        try:
-            #수신 후 json 보냈는지 확인
-            msg = await websocket.receive_json()
-            if not isinstance(msg, dict):
-                raise ValueError
-            
-            if(msg.get("type") == "paint"):    
-                #형식 검증 후 paint
-                msg = verify_paint(msg, width, height, colors).model_dump()
-                content = msg.get("content")
-                x,y,color = content["x"], content["y"], content["color"]
-                msg["content"]["user_id"] = user_id
-                manager.move(art_id, user_id, x, y)
-                await manager.paint(art_id, x, y, width, color)
-                await manager.broadcast(art_id, msg)
-            elif(msg.get("type") == "chat"):
-                #형식 검증 후 전송
-                msg = verify_chat(msg)
-                msg = {"type": msg.type, "content":{"user_id":user_id, "text":msg.content}}
-                await manager.broadcast(art_id, msg)
-            elif(msg.get("type") == "move"):
-                #형식 검증
-                content = MoveMessage.model_validate(msg).content
-                x, y = content.x, content.y
-                #위치 검증
-                verify_location(x, y, width, height)
-                manager.move(art_id, user_id, x, y)
-                msg = {"type": msg.get("type"), "content":{"user_id":user_id, "x":x, "y": y}}
-                await manager.broadcast(art_id, msg)
-            else:
-                raise ValueError
-        except ValueError:
-            message = {"type":"error", "content":"invalid message"}
-            await websocket.send_json(message)
-        except WebSocketDisconnect:
-            await manager.disconnect(art_id, websocket)
-            break
+    try:
+        await manager.connect(user_id, art_id, websocket, painted)
+        
+        #사용자가 보낸 json 받아서 처리 후 broadcast
+        while True:
+            try:
+                #수신 후 json 보냈는지 확인
+                msg = await websocket.receive_json()
+                if not isinstance(msg, dict):
+                    raise ValueError
+                
+                if(msg.get("type") == "paint"):    
+                    #형식 검증 후 paint
+                    msg = verify_paint(msg, width, height, colors).model_dump()
+                    content = msg.get("content")
+                    x,y,color = content["x"], content["y"], content["color"]
+                    msg["content"]["user_id"] = user_id
+                    await manager.paint(art_id, x, y, width, color)
+                    manager.move(art_id, user_id, x, y)
+                    await manager.broadcast(art_id, msg)
+                elif(msg.get("type") == "chat"):
+                    #형식 검증 후 전송
+                    msg = verify_chat(msg)
+                    msg = {"type": msg.type, "content":{"user_id":user_id, "text":msg.content}}
+                    await manager.broadcast(art_id, msg)
+                elif(msg.get("type") == "move"):
+                    #형식 검증
+                    content = MoveMessage.model_validate(msg).content
+                    x, y = content.x, content.y
+                    #위치 검증
+                    verify_location(x, y, width, height)
+                    manager.move(art_id, user_id, x, y)
+                    msg = {"type": msg.get("type"), "content":{"user_id":user_id, "x":x, "y": y}}
+                    await manager.broadcast(art_id, msg)
+                else:
+                    raise ValueError
+            except ValueError:
+                message = {"type":"error", "content":"invalid message"}
+                await websocket.send_json(message)
+            except WebSocketDisconnect:
+                break
+            except RedisError:
+                message = {"type":"error", "content":"server_error"}
+                await websocket.send_json(message)
+    except Exception:
+        await websocket.close(code=1011)
+    finally:
+        await manager.disconnect(art_id, websocket)
 
 #인증된 사용자인지 확인, height, width, 색상 정보 추출
 def check_access(token, art_id, session):
