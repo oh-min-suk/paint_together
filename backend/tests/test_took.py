@@ -47,3 +47,25 @@ def test_zero_or_tiny_length():
     assert line_cells(3, 3, 1.0, 0, 10, 10) == [(3, 3)]
     #반올림하면 제자리
     assert line_cells(3, 3, 1.0, 0.3, 10, 10) == [(3, 3)]
+
+from api.took import find_target
+
+def test_find_target_nearest_on_path():
+    path = [(0, 0), (1, 0), (2, 0), (3, 0)]
+    positions = {"A": {"x": 0, "y": 0}, "far": {"x": 3, "y": 0}, "near": {"x": 2, "y": 0}, "off": {"x": 1, "y": 1}}
+    #경로 밖(off)은 무시, 가까운 칸의 사람이 맞음
+    assert find_target(path, positions, "A") == "near"
+
+def test_find_target_excludes_shooter_and_misses():
+    path = [(0, 0), (1, 0)]
+    assert find_target(path, {"A": {"x": 0, "y": 0}}, "A") is None
+    assert find_target(path, {"A": {"x": 0, "y": 0}, "B": {"x": 5, "y": 5}}, "A") is None
+
+def test_find_target_same_cell_first_joined():
+    path = [(0, 0), (1, 0), (2, 0)]
+    #같은 칸이면 positions에 먼저 들어간(먼저 입장한) 사람
+    positions = {"A": {"x": 0, "y": 0}, "first": {"x": 2, "y": 0}, "second": {"x": 2, "y": 0}}
+    assert find_target(path, positions, "A") == "first"
+    #쏜 사람과 같은 칸에 있는 사람은 거리 0이라 가장 먼저 맞음
+    positions = {"A": {"x": 0, "y": 0}, "B": {"x": 0, "y": 0}, "C": {"x": 1, "y": 0}}
+    assert find_target(path, positions, "A") == "B"

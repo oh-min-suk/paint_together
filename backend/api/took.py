@@ -1,5 +1,8 @@
 import math
 
+class TookCoolTimeError(Exception):
+    pass
+
 def line_cells(x, y, angle, length, width, height)->list[tuple[int,int]]:
     #x, y 기준 종점 계산
     #angle(라디안)은 오른쪽이 0, 시계방향
@@ -40,5 +43,17 @@ def line_cells(x, y, angle, length, width, height)->list[tuple[int,int]]:
             break
     
     return positions
-        
+
+def find_target(path, positions, shooter_id) -> str | None:
+    #path를 시전자부터 가까운 순으로 탐색
+    for loc in path:
+        #path위에 다른 사람 있으면 적중으로 판정
+        for target_id, target_loc in positions.items():
+            #시전자 본인은 제외
+            if(target_id == shooter_id):
+                continue
+            if(loc == (target_loc["x"], target_loc["y"])):
+                return target_id
+    
+    return None
         
