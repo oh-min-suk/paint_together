@@ -6,26 +6,38 @@ import base64
 from datetime import datetime, timezone
 import asyncio
 from redis.exceptions import RedisError
+import time
 
 from api.auth import get_participant_art, get_user_by_token
 from db.session import get_db
 from db.models import Arts, ArtContent
-from schemas.ws import PaintMessage, ChatMessage, MoveContent, MoveMessage
+from schemas.ws import PaintMessage, ChatMessage, MoveContent, MoveMessage, SelectMessage, TookMessage
 from db.color_util import get_base_color
 from db.session import SessionLocal
 from db.redis_client import redis_client
+from api.took import line_cells, find_target, TookCoolTimeError
 
 SAVE_INTERVAL = 5
 SYNC_INTERVAL = 300
 CHANGED_KEY = "changed"
+MOVE_ONLY = -1
+TOOK_RANGE = 5
+TOOK_DISTANCE = 4
+TOOK_COOLTIME = 3
 
 router = APIRouter()
 
 class ConnectionManager():
     def __init__(self):
+        #사용자가 참가 중인 방
         self.rooms:Dict[int,Dict[WebSocket,str]] = {}
+        #현재 사용자별 위치
         self.positions:Dict[int,Dict[str,Dict[str,int]]] = {}
-
+        #고른 색 저장(툭 기능용)
+        self.selected:Dict[int,Dict[str,int]] = {}
+        #툭 쿨타임
+        self.last_took:Dict[int,Dict[str,float]] = {}
+        
     #연결 수락 후 room에 추가
     async def connect(self, user_id, art_id, websocket, painted):
         
@@ -34,6 +46,8 @@ class ConnectionManager():
             self.rooms[art_id] = {}
             self.rooms[art_id][websocket] = user_id
             self.positions[art_id] = {}
+            self.selected[art_id] = {}
+            self.last_took[art_id] = {}
         else:
             #방에 추가
             self.rooms[art_id][websocket] = user_id
@@ -44,9 +58,11 @@ class ConnectionManager():
         #신규 사용자인 경우 위치 초기화
         if user_id in self.positions[art_id].keys():
             x, y = self.positions[art_id][user_id]["x"], self.positions[art_id][user_id]["y"]
+            color = self.selected[art_id][user_id]
         else:
-            x, y = 0, 0
+            x, y, color = 0, 0, MOVE_ONLY
         self.move(art_id, user_id, x, y)
+        self.select(art_id, user_id, color)
         
         #위치 및 이미지 최신본 전달
         await self.send_canvas(art_id, websocket)
@@ -70,6 +86,8 @@ class ConnectionManager():
         #사용자 제거 후 broadcast
         if(user_id not in room.values()):
             self.positions[art_id].pop(user_id, None)
+            self.selected[art_id].pop(user_id, None)
+            self.last_took[art_id].pop(user_id, None)
             message = {"type":"leave", "content":{"user_id": user_id}}
             await self.broadcast(art_id, message)
             
@@ -93,6 +111,8 @@ class ConnectionManager():
                 if len(room) == 0:
                     self.rooms.pop(art_id, None)
                     self.positions.pop(art_id, None)
+                    self.selected.pop(art_id, None)
+                    self.last_took.pop(art_id, None)
             #저장 도중 아무도 안 들어왔으면 인원 알림 없이 끝
             if len(room) == 0:
                 return
@@ -165,6 +185,7 @@ class ConnectionManager():
         content = self.positions[art_id]
         message = {"type":"positions", "content": content}
         await websocket.send_json(message)
+        
     #작품 참여자들 간의 작업물 버전 동기화
     async def sync_all(self):
         sync_list = list(self.rooms.keys())
@@ -217,6 +238,76 @@ class ConnectionManager():
     
     def move(self, art_id, user_id, x, y):
         self.positions[art_id][user_id] = {"x":x, "y":y}
+    
+    def select(self, art_id, user_id, color):
+        self.selected[art_id][user_id] = color
+    
+    async def paint_cells(self, art_id, cells, width, color):
+        async with redis_client.pipeline(transaction = True) as pipe:
+            for x, y in cells:
+                loc = y * width + x
+                pipe.setrange(get_key(art_id,"canvas"), loc, color.to_bytes(1))
+            pipe.sadd(CHANGED_KEY, art_id)
+            await pipe.execute()
+    
+    async def took(self, art_id, user_id, angle, width, height)->Dict:
+        #쿨타임 확인
+        try:
+            cooltime = self.last_took[art_id][user_id]
+            if(time.monotonic() - cooltime < TOOK_COOLTIME):
+                raise TookCoolTimeError
+        except KeyError:
+            pass
+            
+        #직선 경로 파악, 적중자 파악
+        positions = self.positions[art_id]
+        x, y = positions[user_id]["x"], positions[user_id]["y"]
+        
+        took_path = line_cells(x, y, angle, TOOK_RANGE, width, height)
+        target = find_target(took_path, positions, user_id)
+        
+        #미적중 시
+        if(target is None):
+            #쿨타임 기록
+            self.last_took[art_id][user_id] = time.monotonic()
+            content = {"shooter_id":user_id,
+                    "target_id":target,
+                    "angle": angle,
+                    "bullet": took_path[-1],
+                    "path": None,
+                    "color": None}
+            msg = {"type":"took", "content":content}
+            return msg
+        
+        #적중 시 일정 거리 밀어냄
+        positions = self.positions[art_id]
+        x, y = positions[target]["x"], positions[target]["y"]
+        target_path = line_cells(x, y, angle, TOOK_DISTANCE, width, height)
+        color = self.selected[art_id][target]
+        
+        #적중자 이동 경로따라 색칠
+        if(color == MOVE_ONLY):
+            color = None
+        else:
+            await self.paint_cells(art_id, target_path, width, color)
+        
+        #paint_cells 도중에 target이 나가는 경우 유령 position이 생기는 것 방지
+        if(target in self.positions[art_id].keys()):
+            self.move(art_id, target, target_path[-1][0], target_path[-1][1])
+        
+        #쿨타임 기록
+        self.last_took[art_id][user_id] = time.monotonic()
+        content = {"shooter_id":user_id,
+                    "target_id":target,
+                    "angle": angle,
+                    "bullet": target_path[0],
+                    "path": target_path,
+                    "color": color}
+        msg = {"type":"took", "content":content}
+        return msg
+        
+        
+        
 #저장
 def save_canvas(art_id, result):
     session = SessionLocal()
@@ -291,6 +382,15 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
                     manager.move(art_id, user_id, x, y)
                     msg = {"type": msg.get("type"), "content":{"user_id":user_id, "x":x, "y": y}}
                     await manager.broadcast(art_id, msg)
+                elif(msg.get("type") == "select"):
+                    msg = SelectMessage.model_validate(msg)
+                    if(msg.content != MOVE_ONLY):
+                        verify_color(msg.content, colors)
+                    manager.select(art_id, user_id, msg.content)
+                elif(msg.get("type") == "took"):
+                    msg = TookMessage.model_validate(msg)
+                    msg = await manager.took(art_id, user_id, msg.content, width, height)
+                    await manager.broadcast(art_id, msg)
                 else:
                     raise ValueError
             except ValueError:
@@ -300,6 +400,9 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
                 break
             except RedisError:
                 message = {"type":"error", "content":"server_error"}
+                await websocket.send_json(message)
+            except TookCoolTimeError:
+                message = {"type":"error", "content":"cooltime is not yet"}
                 await websocket.send_json(message)
     except Exception:
         await websocket.close(code=1011)
@@ -326,10 +429,8 @@ def verify_paint(msg, width, height, colors):
     #범위 검증
     verify_location(content.x, content.y, width, height)
     
-    #색상 검증        
-    if content.color not in colors.keys():
-        if content.color != 0:
-            raise ValueError
+    #색상 검증
+    verify_color(content.color, colors)
     
     return msg
 
@@ -337,6 +438,12 @@ def verify_location(x, y, width, height):
     #범위검증
     if not((0 <= x < width) and (0 <= y < height)):
         raise ValueError
+    
+def verify_color(color, colors):    
+    #색상 검증
+    if color not in colors.keys():
+        if color != 0:
+            raise ValueError
 
 def verify_chat(msg):
     msg = ChatMessage.model_validate(msg)

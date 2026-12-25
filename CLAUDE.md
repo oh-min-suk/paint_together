@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 색칠하는 웹사이트. 상세는 `readme.md`.
 - 업로드한 이미지를 색 번호가 표시된 픽셀아트로 변환
-- 하나의 픽셀아트를 공유해 실시간으로 함께 칠하고 채팅
+- 하나의 픽셀아트를 공유해 실시간으로 함께 칠하고 채팅, 서로 밀치는 방해 기능 "툭"
 - 작업 저장·이어하기, 완성작을 배경화면 규격(스마트폰/PC)으로 다운로드
 
 주식 분석 사이트에서 주제를 바꿨습니다(2026-12). 기존 개발 환경과 API 작업물은 최대한 활용합니다.
@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-6단계까지 완료·병합(PR #6 `b3f1c63`, 2026-12-24). 7단계 구현 완료(브랜치 `feature/download`, 커밋·PR은 사용자). 다음은 8단계(백엔드 테스트·안정성). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`·`test_download.py`(PostgreSQL·Redis 필요)와 `test_images.py`(DB 불필요), 전체 89개 통과(2026-12-25, 약 15초)이며 `backend/`에서 `python -m pytest`로 실행합니다. WebSocket 테스트는 메시지를 기다리다 멈출 수 있으니 Claude는 `timeout 90`처럼 시간 제한을 걸고 돌립니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+7단계까지 완료·병합(PR #7 `4198abd`, 2026-12-25). 현재 브랜치 `feature/attack`에서 툭 기능 진행 중(아래 "툭" 절), 끝나면 8단계 이어서. 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`·`test_download.py`(PostgreSQL·Redis 필요)와 `test_images.py`(DB 불필요), 전체 93개 통과(2026-12-25, 약 16초)이며 `backend/`에서 `python -m pytest`로 실행합니다. WebSocket 테스트는 메시지를 기다리다 멈출 수 있으니 Claude는 `timeout 90`처럼 시간 제한을 걸고 돌립니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -38,7 +38,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
   - 확정(2026-12-06): 이미지 변환 코드는 `image/`에 둡니다(순수 계산, `config`·`db` 모르게). 폴더와 `__init__.py`는 사용자가 직접 만듭니다.
 - 요청 흐름은 `api → schemas → 처리 로직 → db`, 각 층은 바로 아래 층만 압니다(순환 import 금지). 이미지 처리는 순수 계산으로 두고 `config`를 읽지 않습니다.
 - 현재 코드: `main.py`(진입점) → `api/api.py`(`app`, `GET /`, 라우터 등록), `api/upload.py`(`check_file`: 10MB·5000×5000 초과와 압축 폭탄 413, 이미지 아님·PNG/JPEG 외 422), `api/previews.py`(`POST /image`: 파일+좌표 4개, 12장 미리보기를 base64로 응답), `api/projects.py`(`POST /projects` 201: 파일+form(`title`, 좌표 4개, `window_level`, `edge_level`) → 변환 → `ARTS`·`ART_CONTENT` 한 트랜잭션 저장, `GET`·`PATCH`·`DELETE /projects/{art_id}` 없으면 404), `image/`(`pixel.py`, `quantize_color.py`, `convert.py`, `exception.py`, `render.py`), `db/`(`color_util.py`, `color_seed.py`), `schemas/project.py`(`ProjectCreate`: form 모델, 좌표 0~5000, `ArtResponse`, `ArtPatch`).
-- Git: 6단계 병합 후 `main`(다음 작업 브랜치는 7단계 시작 때 사용자가 만듦), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
+- Git: 7단계 병합 후 `main`(다음 작업 브랜치는 8단계 시작 때 사용자가 만듦), 원격 `origin` = `https://github.com/oh-min-suk/paint_together`. 커밋·PR·병합은 사용자가 직접 합니다.
 - 환경변수: 비밀은 `backend/.env`(gitignore됨), 변수 이름만 적은 `.env.example`은 올립니다. 루트로 합칠지는 12단계에서 논의합니다.
 
 ## ERD (확정, `PALETTE`는 삭제)
@@ -116,7 +116,7 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - ③ 세부 순서(2026-12-12 제안, 내일 "설명부터 이어서" 요청): ③-1 `POST /projects`에 `get_current_user`를 붙여 만든 사람을 `PARTICIPANTS_ART`에 같은 트랜잭션으로 저장(기존 그림 생성 테스트는 토큰을 보내도록 수정 필요) → ③-2 참여(공유 방법은 미정: 초대 코드·링크 등, 시작할 때 선택지 설명) → ③-3 내 그림 목록으로 이어하기 → ③-4 참여자만 조회·수정·삭제, 나가기, 참여자 0명이면 그림 삭제. 설명은 흐름 → 이번 범위 → 명세 순서.
 - ③-1 완료(2026-12-13): `POST /projects`는 로그인 필수이며 `ARTS`·`ART_CONTENT`·`PARTICIPANTS_ART`를 한 번에 commit. 테스트는 `test_projects.py`의 `auth_header()`로 가입·로그인. 다음은 ③-2(2026-12-13 결정: DB 변경 없는 **서명한 초대 토큰**. 발급 → 참여 순서로 구현).
 - ③-2 완료(2026-12-13): `POST /projects/{art_id}/invite`(참여자만, 아니면 403) → `invite_token`(`art_id`, `type: "invite"`, 24시간), `POST /projects/join`(본문 `invite_token`, 잘못된 토큰 400, 없는 그림 404, 이미 참여자여도 200) → `ArtResponse`. 이해 확인: 누구인지는 토큰에서 꺼냄, 참여 시 `type`·그림 존재 확인, DB 최적화기가 `WHERE`로 먼저 거른 뒤 join.
-- ③-4 권한 검사 완료: `api/auth.py`의 `get_participant_art`(401 → 404 → 403, `Arts` 반환)를 `GET`·`PATCH`·`DELETE /projects/{art_id}`, `/content`, `/invite`에 적용. 참여 그만두기 완료(2026-12-13): `DELETE /projects/{art_id}`는 없애고 `DELETE /projects/{art_id}/participants/me`(204)만 둠. 참여자 0명이면 같은 트랜잭션으로 그림 삭제. 화면을 닫는 것은 DB를 바꾸지 않음. 초대 토큰은 전달되면 만료 전까지 막을 수 없음(감수하기로 함). **다음**: 커밋 → PR → `main` 병합 → 6단계 실시간 협업.
+- ③-4 권한 검사 완료: `api/auth.py`의 `get_participant_art`(401 → 404 → 403, `Arts` 반환)를 `GET`·`PATCH`·`DELETE /projects/{art_id}`, `/content`, `/invite`에 적용. 참여 그만두기 완료(2026-12-13): `DELETE /projects/{art_id}`는 없애고 `DELETE /projects/{art_id}/participants/me`(204)만 둠. 참여자 0명이면 같은 트랜잭션으로 그림 삭제. 화면을 닫는 것은 DB를 바꾸지 않음. 초대 토큰은 전달되면 만료 전까지 막을 수 없음(감수하기로 함).
 - ③-3 완료(2026-12-13): `GET /projects` → `{"projects": [ArtResponse]}`, 내가 참여한 그림만 `art_id` 내림차순(join 한 번). 이어하기는 `/content` 재사용. 다음은 ③-4(권한 검사·나가기·참여자 0명 삭제).
 - 코드 위치: `api/auth.py`(`get_current_user`, `bearer`, `AUTH_TTL`, `INVITE_TTL`, `ALG`, `make_token`), `api/users.py`(가입·로그인·`/users/me`), `schemas/user.py`, `tests/test_users.py`(`test_projects.py`의 `client`·세션 재사용).
 - 정리 항목: `apply_edge`의 매개변수 이름(`original_img`가 격자)과 안 쓰는 `filter_ratio`·상수.
@@ -151,6 +151,25 @@ DB: Homebrew `postgresql@17`, 데이터베이스 `paint_together`(테이블 5개
 - 7-1·7-2(`image/render.py`): `SCREEN_SIZES`(`(가로, 세로)`), `to_grid`(`np.frombuffer` → `(height, width)`, 길이 불일치 `ValueError`, 결과는 읽기 전용), `get_scale`(가로·세로 각각 `math.ceil` 후 `max`, `min`이면 화면을 못 채우고 `crop`이 검정으로 채움), `fit_screen`(기존 `restore_color`·`restore_size` 재사용 → 가운데 `crop`), `make_result`(격자 → 맞추기 → `BytesIO`에 PNG → `bytes`).
 - 7-3 `GET /projects/{art_id}/download?size=phone|pc`(`api/projects.py`): `async def`, `get_participant_art`(401·404·403), `size`는 `Literal`(그 밖은 422), Redis `canvas` 우선(`RedisError`만 잡고 DB로), 없으면 DB `painted`를 스레드로 읽음(키가 없으면 `disconnect`가 저장 후 지운 것이라 DB가 최신), `0 in result`면 409, 색상표·그리기·PNG 압축은 `run_in_threadpool`(이벤트 루프를 막지 않게), `Response(media_type="image/png")` + `Content-Disposition: attachment; filename="art_{art_id}_{size}.png"`(파일 이름은 영어·숫자만). 테스트 `tests/test_download.py`(Claude 작성, `test_ws.py`의 Redis·세션 fixture 재사용, `api.projects.redis_client` 교체).
 - 이해 확인: 응답은 파일 하나라 multipart·base64가 아니라 `bytes` 그대로(base64는 JSON에 넣을 때만), `Image` 객체는 보낼 수 없고 PNG로 `save`해야 함, `await`하는 쪽이 있으면 에러가 위로 올라감(조용히 죽는 것은 `create_task` 작업), WebSocket 에러 처리는 FastAPI가 모르는 `rooms` 등 우리 상태 정리와 연결 유지 때문.
+
+### 툭(방해 기능) 추가 (2026-12-25 설계 확정, T-1·T-2 완료, T-3 작성 중, 브랜치 `feature/attack`)
+
+- 동작(총알 방식): A가 **각도**를 보냄(마우스로 캐릭터 주위 궤도선을 돌리다 멈춘 각도) → 서버가 A 위치에서 그 방향으로 최대 `L`칸까지 **즉시 판정**(날아가는 모습은 프론트 애니메이션) → 경로 칸 위의 캐릭터(A 제외) 중 **A와 가장 가까운 한 명**이 B(정확히 같은 칸이라 거리가 같으면 **먼저 입장한 사람**, `positions` 순서) → B를 **총알 방향**으로 `D`칸 밀고, B가 **지나간 칸 전부**를 B의 **선택 색**으로 칠함. 가장자리에서 멈춤, 다른 캐릭터는 통과. A는 휘청 애니메이션만. 아무도 안 맞으면 총알만 사라지지만 방 전체에 알리고 **대기시간은 적용**.
+- 상수 `L`·`D`·대기시간(치는 사람마다)은 조정 가능하게 둠. 클라이언트는 대상·좌표를 보내지 않고 위치는 서버 `positions` 사용(속임 방지).
+- 색: 색을 바꿀 때 `select`(색 번호, 0=지우개)로 서버에 알리고 메모리(`selected`)에 보관, 방에는 안 알림. **선택 전이면 밀기만**, **지우개면 지나간 칸을 지움**. 칠한 칸은 Redis·`changed`에 반영, Redis 성공 뒤에 위치 이동·친 시각 기록. 대기시간은 `time.monotonic()`으로 `last_poke`에 기록. `selected`·`last_poke`는 `positions`와 같은 수명(마지막 연결이 나갈 때 삭제).
+- 경로 계산: 총알·밀림 모두 "시작점·각도·길이 → 지나가는 칸"이라 순수 함수 하나로(선 그리기 알고리즘, 새 파일에 두고 숫자만으로 테스트). 실패 이유는 `error`의 `content`로 구분(예: `cooldown`). 동시에 두 명이 같은 B를 치는 경우는 8-4의 방마다 `asyncio.Lock`으로 해결.
+- 각도: **라디안**, 오른쪽이 0, 방향 `(cos θ, sin θ)`(y가 아래로 커지는 격자 = 화면 좌표, 프론트 `Math.atan2` 값 그대로), `NaN`·무한대는 Pydantic에서 거절. 경로 칸은 선 그리기로 구하고(총알 최대 `L`칸, 밀림 `D`칸, 같은 함수), 원 판정(거리 계산 방식)은 쓰지 않기로 함. 재사용 대기시간 = 던진 뒤 일정 시간 다시 못 던짐(연타 방지).
+- 순서: T-1 `select` → T-2 경로 순수 함수 → T-3 `poke` 처리 → T-4 예외 상황.
+- T-1 완료(2026-12-25, 93개 통과): `MOVE_ONLY = -1`(사용자 결정: 이동만 하는 상태 = 선택 전, 키 없음 대신 값으로 표시). `selected`는 `connect`에서 방과 함께 만들고, 처음 입장이면 `MOVE_ONLY`, 이미 있으면 기존 값 유지(두 번째 탭). `select(art_id, user_id, color)`는 일반 `def`(기다릴 일 없음). `join_room`의 `select` 분기: `SelectMessage` 검증 → `MOVE_ONLY`가 아니면 `verify_color` → 저장, 응답 없음. `verify_color`(0 또는 팔레트 색)는 칠하기와 공용이며 `-1`은 받지 않음(칠하기에 `-1`이 오면 `to_bytes`가 `OverflowError` → 1011로 끊김). 테스트: `sync(ws)`(뒤이어 보낸 채팅이 돌아오면 앞의 메시지도 처리됨), 방 상태를 손으로 만드는 테스트에도 `manager.selected[1]` 추가(새 상태를 넣으면 함께 고쳐야 함, T-3의 `last_poke`도).
+- T-2 완료(2026-12-25): 파일 이름은 `api/took.py`(사용자 결정, 메시지 `type`도 `"took"`). `line_cells`(브레젠험, 시작 칸 포함, 그림 밖 첫 칸에서 멈춤), 판정은 `err - dy > 0`·`err - dx < 0`(명세의 `>=`·`<=`와 동점일 때만 다름, 둘 다 올바른 선이라 유지). 테스트 `tests/test_took.py`(Claude 작성, 6개). 이해 확인: x·y 이동 판정은 같은 걸음이라 이동 전 같은 `e2`로.
+- **T-3 작성 중**(2026-12-25 리뷰 후 수정 대기): `find_target(path, positions, shooter_id)`(경로 순서 = 가까운 순, 같은 칸은 `positions` 입력 순서 = 먼저 입장)은 완료. `TookMessage`(`content: float = Field(allow_inf_nan=False)`), `TookCoolTimeError(Exception)`(took.py), `TOOK_RANGE = 5`·`TOOK_DISTANCE = 4`·`TOOK_COOLTIME = 3`(초), `last_took`(세 자리에서 생성·삭제, 입장 때 값 없음), `async def took(...)` → 메시지(`shooter_id`·`target_id`·`angle`·`bullet`·`path`·`color`, 사용자 이름 결정), 에러 `cooltime is not yet`. **남은 수정**: `import Exception` 삭제, `Literal["took"]`, 쉼표 누락, `cool_time`/`cooltime` 오타, 미적중 `color` 미정의(→`None`), `* 60` 제거(초 단위), `run_in_threadpool`은 `await` 없음 + 짧은 계산이라 불필요, `move`는 `async` 아님·옮길 사람은 `target`, `join_room`에서 `took`에 `await`, 적중 시 `bullet`은 B의 칸, `MOVE_ONLY` 상수 사용·안 칠하면 `color: None`, 위치는 `["x"]`·`["y"]`로, 반환 타입 `dict`, 미적중 `path`는 `None` 또는 `[]`(사용자 선택). 고친 뒤 Claude가 `find_target`·WebSocket 테스트 추가. 이해 확인: 경과 시간은 `time.monotonic()`(시계 변경에 안전, 저장·표시할 시각은 `datetime`).
+
+### 8단계 백엔드 테스트·안정성 (2026-12-25 계획, 8-1 진행 중)
+
+- 새 기능 없이 빈 곳 채우기(이미 89개). **8단계 테스트는 사용자가 직접 작성**(2026-12-25 결정, Claude는 확인·안내).
+- 순서: 8-1 커버리지 측정(`pytest-cov`, 설치·실행·결과 읽는 법부터 설명) → 8-2 의미 있는 빈 곳만 테스트 추가(100%가 목표 아님, 후보: `POST /image`, 윤곽 단계, `PaletteError`, 경계값) → 8-3 다중 사용자 스크립트(수십 연결이 동시에 칠한 뒤 모두의 그림 = 서버 그림인지, 전송 순서 문제 확인) → 8-4 예외 처리 개선(방마다 `asyncio.Lock`으로 칠하기 순서 보장 = 6단계 미체크 항목, 업로드 최소 50px 422, `apply_edge` 매개변수 이름·안 쓰는 `filter_ratio`·상수 정리, `join_room`의 `session.close()`가 이벤트 루프에서 실행됨 → 스레드로 또는 `check_access` 안에서 닫기) → 8-5 성능은 측정 후 필요한 곳만(미리보기 12장, 다운로드 폰 규격, `get_base_color` 캐시, 초당 칠하기 처리량). Redis 고아 키는 12단계.
+- 8-1 결과(2026-12-25, `pytest-cov==7.1.0`, `--cov=api --cov=image --cov=db --cov=schemas --cov-branch --cov-report=term-missing`): 전체 91%. 테스트할 곳: `projects.py` 109(로그인 토큰으로 참여 → 400, **다음에 사용자가 첫 테스트로 작성**), `pixel.py` 51(영역 20px 이하·1600px 초과), `convert.py` `PaletteError`·`LevelError`, `ws.py` 토큰 전에 끊김·`sync_all` 중 끊긴 연결·`save_all`의 `smembers` 실패, 진짜 `get_base_color`(항상 monkeypatch됨). 설계 문제: 로그인이 `make_token`을 안 쓰고 `jwt.encode`를 따로 불러 `"auth"` 분기가 죽은 코드, 모르는 `_type`이면 `payload` 없음(사용자가 결정). 둬도 됨: `pixel.py` `main()`, `color_seed.py`, `get_db`, 안 쓰는 `euclidean`(지울지 결정).
+- 이해 확인(2026-12-25): `def` API와 `def` 의존성은 FastAPI가 자동으로 스레드풀에서 실행하므로, `run_in_threadpool`은 `async def` 안에서 일반 함수를 부를 때만 필요(현재 모두 처리됨). `async def`는 `await`가 필요할 때만 씀.
 
 ### 팔레트 선정 계획 (2026-12-10 결정, 배포 후로 미룸)
 

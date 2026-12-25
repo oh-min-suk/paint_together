@@ -21,3 +21,11 @@ class MoveContent(BaseModel):
 class MoveMessage(BaseModel):
     type:Literal["move"]
     content:MoveContent
+
+class SelectMessage(BaseModel):
+    type:Literal["select"]
+    content:int
+
+class TookMessage(BaseModel):
+    type:Literal["took"]
+    content:float = Field(allow_inf_nan=False)
