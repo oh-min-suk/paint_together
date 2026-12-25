@@ -7,6 +7,9 @@ from io import BytesIO
 from image.quantize_color import get_rgb, distance, quantize_img
 from image.render import to_grid, get_scale, fit_screen, SCREEN_SIZES
 from db.color_seed import seed_colors
+from image.pixel import crop_image
+from image.exception import ImageAreaError, PaletteError, LevelError
+from image.convert import convert_to_pixel
 import numpy as np
 
 client = TestClient(app)
@@ -202,3 +205,34 @@ def test_fit_screen_exact_wallpaper_sizes():
     grid = np.ones((60, 80), dtype = np.uint8)
     for screen in SCREEN_SIZES.values():
         assert fit_screen(grid, palette, *screen).size == screen
+
+def test_img_size_out_of_range():
+    img = Image.new("RGB", (2000, 2000))
+    #경계 바로 바깥: 20px 이하, 1600px 초과 (가로·세로 각각)
+    out_areas = [(0, 0, 20, 21), (0, 0, 21, 20),
+                 (0, 0, 1601, 100), (0, 0, 100, 1601)]
+
+    for area in out_areas:
+        with pytest.raises(ImageAreaError):
+            crop_image(img, area)
+
+def test_img_size_in_range():
+    img = Image.new("RGB", (2000, 2000))
+    #경계 바로 안쪽: 21px, 1600px는 허용
+    for size in (21, 1600):
+        assert crop_image(img, (0, 0, size, size)).size == (size, size)
+
+def test_convert_palette_without_black():
+    img = Image.new("RGB", (100, 100))
+    #검정(윤곽 색)이 없는 팔레트
+    palette = {1: 0xFFFFFF, 2: 0xFF0000}
+    with pytest.raises(PaletteError):
+        convert_to_pixel(img, palette, (0, 0, 100, 100), 0, 0)
+
+def test_convert_invalid_level():
+    img = Image.new("RGB", (100, 100))
+    palette = {1: 0x000000, 2: 0xFFFFFF}
+    #(window_level, edge_level): 각 단계 범위 바로 바깥
+    for levels in [(3, 0), (-1, 0), (0, 4), (0, -1)]:
+        with pytest.raises(LevelError):
+            convert_to_pixel(img, palette, (0, 0, 100, 100), *levels)

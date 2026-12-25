@@ -7,7 +7,7 @@ import pytest
 import base64
 import asyncio
 import time
-from api.ws import ConnectionManager
+from api.ws import ConnectionManager, manager
 import api.ws
 import redis
 import redis.asyncio
@@ -1161,3 +1161,41 @@ def test_took_target_leaves_during_paint():
     assert "B" not in manager.positions[1]
     assert result["content"]["target_id"] == "B"
     assert result["content"]["color"] == 5
+
+def test_disconnect_before_verification(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    url = f"/ws/projects/{art_id}"
+    #토큰 안 보내고 종료
+    with ws_client.websocket_connect(url) as tester:
+        tester.close()
+
+class BlindRedis(BrokenRedis):
+    async def smembers(self, key):
+        raise RedisError
+
+def test_save_all_smembers_fail(monkeypatch):
+    manager = ConnectionManager()
+    monkeypatch.setattr("api.ws.redis_client",BlindRedis())
+    
+    asyncio.run(manager.save_all())
+
+def test_sync_first_fail_but_second_success(monkeypatch, set_ws_redis):
+    art_id = request_helper("cat").json()["art_id"]
+    set_ws_redis.set(f"canvas:{art_id}", b'0000000000')
+    manager = ConnectionManager()
+    
+    async def disconnected1():
+        raise WebSocketDisconnect(code = 1006)
+    
+    async def disconnected2():
+        raise RuntimeError
+    
+    last = FakeMember()
+    members = {FakeMember(disconnected1):"a", FakeMember(disconnected2):"b", last:"c"}
+    manager.rooms[art_id] = members
+    asyncio.run(manager.sync_all())
+
+    #앞의 두 사람이 실패해도 마지막 사람은 Redis의 그림을 그대로 받음
+    canvas = base64.b64encode(b'0000000000').decode('utf-8')
+    assert last.received == [{"type": "canvas", "content": canvas}]
+    
