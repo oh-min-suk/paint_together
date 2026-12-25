@@ -1099,3 +1099,65 @@ def test_took_validation(ws_client):
         #혼자 있으면 맞을 사람이 없음
         ws.send_json({"type": "took", "content": 0.0})
         assert ws.receive_json()["content"]["target_id"] is None
+
+#파이프라인 execute만 실패하는 Redis: 나머지 명령은 진짜 테스트용 Redis로 넘김
+class FailingPipe:
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *args):
+        return False
+    def setrange(self, *args):
+        pass
+    def sadd(self, *args):
+        pass
+    async def execute(self):
+        raise RedisError("redis down")
+
+class PipelineDownRedis:
+    def __init__(self, real):
+        self.real = real
+    def pipeline(self, transaction = True):
+        return FailingPipe()
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+def test_took_pipeline_failure_changes_nothing(ws_client, set_ws_redis, monkeypatch):
+    art_id = make_shared_art()
+    url = f"/ws/projects/{art_id}"
+
+    with ws_client.websocket_connect(url) as owner, ws_client.websocket_connect(url) as friend:
+        enter_pair(owner, friend)
+        place(owner, friend)
+        select_color(owner, friend, 5)
+
+        #칠하기가 한꺼번에 실패 -> 던진 사람에게만 server_error, 칸·위치·대기시간 모두 그대로
+        real = api.ws.redis_client
+        monkeypatch.setattr("api.ws.redis_client", PipelineDownRedis(real))
+        owner.send_json({"type": "took", "content": 0.0})
+        assert owner.receive_json() == {"type": "error", "content": "server_error"}
+        assert set_ws_redis.get(f"canvas:{art_id}") == bytes(40 * 30)
+        assert api.ws.manager.positions[art_id]["friend"] == {"x": 4, "y": 2}
+        assert "tester" not in api.ws.manager.last_took[art_id]
+
+        #Redis가 돌아오면 대기시간 없이 바로 다시 던질 수 있음
+        monkeypatch.setattr("api.ws.redis_client", real)
+        owner.send_json({"type": "took", "content": 0.0})
+        assert owner.receive_json()["type"] == "took"
+        assert friend.receive_json()["type"] == "took"
+
+def test_took_target_leaves_during_paint():
+    manager = ConnectionManager()
+    manager.positions[1] = {"A": {"x": 2, "y": 2}, "B": {"x": 4, "y": 2}}
+    manager.selected[1] = {"A": api.ws.MOVE_ONLY, "B": 5}
+    manager.last_took[1] = {}
+
+    #칠하는 동안(await 사이) B의 마지막 연결이 나가 disconnect가 위치를 지운 상황
+    async def leave_while_painting(art_id, cells, width, color):
+        manager.positions[1].pop("B")
+    manager.paint_cells = leave_while_painting
+
+    result = asyncio.run(manager.took(1, "A", 0.0, 40, 30))
+    #나간 B의 위치를 다시 만들지 않음 (유령 캐릭터 방지), 칠한 결과는 그대로 알림
+    assert "B" not in manager.positions[1]
+    assert result["content"]["target_id"] == "B"
+    assert result["content"]["color"] == 5

@@ -241,7 +241,15 @@ class ConnectionManager():
     
     def select(self, art_id, user_id, color):
         self.selected[art_id][user_id] = color
-        
+    
+    async def paint_cells(self, art_id, cells, width, color):
+        async with redis_client.pipeline(transaction = True) as pipe:
+            for x, y in cells:
+                loc = y * width + x
+                pipe.setrange(get_key(art_id,"canvas"), loc, color.to_bytes(1))
+            pipe.sadd(CHANGED_KEY, art_id)
+            await pipe.execute()
+    
     async def took(self, art_id, user_id, angle, width, height)->Dict:
         #쿨타임 확인
         try:
@@ -278,13 +286,14 @@ class ConnectionManager():
         color = self.selected[art_id][target]
         
         #적중자 이동 경로따라 색칠
-        for loc in target_path:
-            if(color == MOVE_ONLY):
-                color = None
-                break
-            await self.paint(art_id, loc[0], loc[1], width, color)
+        if(color == MOVE_ONLY):
+            color = None
+        else:
+            await self.paint_cells(art_id, target_path, width, color)
         
-        self.move(art_id, target, target_path[-1][0], target_path[-1][1])
+        #paint_cells 도중에 target이 나가는 경우 유령 position이 생기는 것 방지
+        if(target in self.positions[art_id].keys()):
+            self.move(art_id, target, target_path[-1][0], target_path[-1][1])
         
         #쿨타임 기록
         self.last_took[art_id][user_id] = time.monotonic()
