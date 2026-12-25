@@ -10,7 +10,7 @@ from redis.exceptions import RedisError
 from api.auth import get_participant_art, get_user_by_token
 from db.session import get_db
 from db.models import Arts, ArtContent
-from schemas.ws import PaintMessage, ChatMessage, MoveContent, MoveMessage
+from schemas.ws import PaintMessage, ChatMessage, MoveContent, MoveMessage, SelectMessage
 from db.color_util import get_base_color
 from db.session import SessionLocal
 from db.redis_client import redis_client
@@ -18,6 +18,7 @@ from db.redis_client import redis_client
 SAVE_INTERVAL = 5
 SYNC_INTERVAL = 300
 CHANGED_KEY = "changed"
+MOVE_ONLY = -1
 
 router = APIRouter()
 
@@ -25,7 +26,8 @@ class ConnectionManager():
     def __init__(self):
         self.rooms:Dict[int,Dict[WebSocket,str]] = {}
         self.positions:Dict[int,Dict[str,Dict[str,int]]] = {}
-
+        self.selected:Dict[int,Dict[str,int]] = {}
+        
     #연결 수락 후 room에 추가
     async def connect(self, user_id, art_id, websocket, painted):
         
@@ -34,6 +36,7 @@ class ConnectionManager():
             self.rooms[art_id] = {}
             self.rooms[art_id][websocket] = user_id
             self.positions[art_id] = {}
+            self.selected[art_id] = {}
         else:
             #방에 추가
             self.rooms[art_id][websocket] = user_id
@@ -44,9 +47,11 @@ class ConnectionManager():
         #신규 사용자인 경우 위치 초기화
         if user_id in self.positions[art_id].keys():
             x, y = self.positions[art_id][user_id]["x"], self.positions[art_id][user_id]["y"]
+            color = self.selected[art_id][user_id]
         else:
-            x, y = 0, 0
+            x, y, color = 0, 0, MOVE_ONLY
         self.move(art_id, user_id, x, y)
+        self.select(art_id, user_id, color)
         
         #위치 및 이미지 최신본 전달
         await self.send_canvas(art_id, websocket)
@@ -70,6 +75,7 @@ class ConnectionManager():
         #사용자 제거 후 broadcast
         if(user_id not in room.values()):
             self.positions[art_id].pop(user_id, None)
+            self.selected[art_id].pop(user_id, None)
             message = {"type":"leave", "content":{"user_id": user_id}}
             await self.broadcast(art_id, message)
             
@@ -93,6 +99,7 @@ class ConnectionManager():
                 if len(room) == 0:
                     self.rooms.pop(art_id, None)
                     self.positions.pop(art_id, None)
+                    self.selected.pop(art_id, None)
             #저장 도중 아무도 안 들어왔으면 인원 알림 없이 끝
             if len(room) == 0:
                 return
@@ -217,6 +224,10 @@ class ConnectionManager():
     
     def move(self, art_id, user_id, x, y):
         self.positions[art_id][user_id] = {"x":x, "y":y}
+    
+    def select(self, art_id, user_id, color):
+        self.selected[art_id][user_id] = color
+        
 #저장
 def save_canvas(art_id, result):
     session = SessionLocal()
@@ -291,6 +302,11 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
                     manager.move(art_id, user_id, x, y)
                     msg = {"type": msg.get("type"), "content":{"user_id":user_id, "x":x, "y": y}}
                     await manager.broadcast(art_id, msg)
+                elif(msg.get("type") == "select"):
+                    msg = SelectMessage.model_validate(msg)
+                    if(msg.content != MOVE_ONLY):
+                        verify_color(msg.content, colors)
+                    manager.select(art_id, user_id, msg.content)
                 else:
                     raise ValueError
             except ValueError:
@@ -326,10 +342,8 @@ def verify_paint(msg, width, height, colors):
     #범위 검증
     verify_location(content.x, content.y, width, height)
     
-    #색상 검증        
-    if content.color not in colors.keys():
-        if content.color != 0:
-            raise ValueError
+    #색상 검증
+    verify_color(content.color, colors)
     
     return msg
 
@@ -337,6 +351,12 @@ def verify_location(x, y, width, height):
     #범위검증
     if not((0 <= x < width) and (0 <= y < height)):
         raise ValueError
+    
+def verify_color(color, colors):    
+    #색상 검증
+    if color not in colors.keys():
+        if color != 0:
+            raise ValueError
 
 def verify_chat(msg):
     msg = ChatMessage.model_validate(msg)

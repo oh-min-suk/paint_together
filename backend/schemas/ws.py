@@ -21,3 +21,7 @@ class MoveContent(BaseModel):
 class MoveMessage(BaseModel):
     type:Literal["move"]
     content:MoveContent
+
+class SelectMessage(BaseModel):
+    type:Literal["select"]
+    content:int

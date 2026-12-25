@@ -254,6 +254,7 @@ def test_last_two_leave_together(monkeypatch, set_ws_redis):
     a, b = FakeMember(), FakeMember(leave_b)
     manager.rooms[1] = {a: "tester", b: "tester"}
     manager.positions[1] = {}
+    manager.selected[1] = {}
     set_ws_redis.set("canvas:1", b"\x05")
     asyncio.run(manager.disconnect(1, a))
 
@@ -383,6 +384,7 @@ def test_rejoin_during_last_save(monkeypatch, set_ws_redis):
     leaving, newcomer = FakeMember(), FakeMember()
     manager.rooms[1] = {leaving: "A"}
     manager.positions[1] = {}
+    manager.selected[1] = {}
     set_ws_redis.set("canvas:1", b"\x05")
 
     #마지막 사람이 나가며 저장하는 동안 새 사람이 들어옴
@@ -577,6 +579,7 @@ def test_disconnect_cleans_room_when_redis_fails(monkeypatch):
     member = FakeMember()
     manager.rooms[1] = {member: "A"}
     manager.positions[1] = {"A": {"x": 0, "y": 0}}
+    manager.selected[1] = {"A": api.ws.MOVE_ONLY}
 
     #저장·목록 복구가 모두 실패해도 에러를 내지 않고 방·위치는 정리
     asyncio.run(manager.disconnect(1, member))
@@ -588,6 +591,7 @@ def test_disconnect_keeps_canvas_when_db_fails(monkeypatch, set_ws_redis):
     member = FakeMember()
     manager.rooms[1] = {member: "A"}
     manager.positions[1] = {"A": {"x": 0, "y": 0}}
+    manager.selected[1] = {"A": api.ws.MOVE_ONLY}
     set_ws_redis.set("canvas:1", bytes([5, 0, 0, 0]))
     set_ws_redis.sadd("changed", 1)
 
@@ -848,3 +852,100 @@ def test_positions_snapshot_and_leave(ws_client):
             assert owner.receive_json() == {"type": "leave", "content": {"user_id": "friend"}}
             assert owner.receive_json() == {"type": "count", "content": 1}
         assert "friend" not in api.ws.manager.positions[art_id]
+
+#select는 응답이 없으므로, 뒤이어 보낸 채팅이 돌아오면 앞의 select도 처리된 것
+def sync(ws):
+    ws.send_json({"type": "chat", "content": "sync"})
+    assert ws.receive_json()["type"] == "chat"
+
+def test_select_saved_and_default_move_only(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        skip_entry(ws)
+        #처음 들어오면 이동만 하는 상태
+        assert api.ws.manager.selected[art_id]["tester"] == api.ws.MOVE_ONLY
+
+        #색·지우개·다시 이동 모드 모두 선택 가능, 방에 알리지 않음(다음으로 받는 것이 sync 채팅)
+        for color in (5, 0, api.ws.MOVE_ONLY):
+            ws.send_json({"type": "select", "content": color})
+            sync(ws)
+            assert api.ws.manager.selected[art_id]["tester"] == color
+
+        ws.close()
+        wait_until(lambda: art_id not in api.ws.manager.rooms)
+
+    #방이 정리되면 선택 색도 같이 정리
+    assert art_id not in api.ws.manager.selected
+
+def test_select_validation(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        skip_entry(ws)
+        ws.send_json({"type": "select", "content": 3})
+        sync(ws)
+
+        #팔레트에 없는 번호, 이동 모드가 아닌 음수, 숫자가 아님, content 없음 -> 거절, 기존 선택 유지
+        for bad in (999, -2, "red", None):
+            ws.send_json({"type": "select", "content": bad})
+            assert ws.receive_json() == {"type": "error", "content": "invalid message"}
+        ws.send_json({"type": "select"})
+        assert ws.receive_json() == {"type": "error", "content": "invalid message"}
+        assert api.ws.manager.selected[art_id]["tester"] == 3
+
+def test_paint_rejects_move_only_color(ws_client, set_ws_redis):
+    art_id = request_helper("cat").json()["art_id"]
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(get_token())
+        receive_canvas(ws)
+        skip_entry(ws)
+        #-1은 선택할 때만 쓰는 값이라 칠하기에는 거절, 연결은 유지
+        ws.send_json({"type": "paint", "content": {"x": 0, "y": 0, "color": api.ws.MOVE_ONLY}})
+        assert ws.receive_json() == {"type": "error", "content": "invalid message"}
+        sync(ws)
+        assert set_ws_redis.get(f"canvas:{art_id}")[0] == 0
+
+def test_second_tab_keeps_selection_and_last_tab_removes_it(ws_client):
+    art_id = make_shared_art()
+    url = f"/ws/projects/{art_id}"
+
+    with ws_client.websocket_connect(url) as owner:
+        owner.send_text(get_token())
+        receive_canvas(owner)
+        skip_entry(owner)
+
+        with ws_client.websocket_connect(url) as tab1:
+            tab1.send_text(get_token("friend"))
+            receive_canvas(tab1)
+            skip_entry(tab1)
+            skip_joined(owner)
+            tab1.send_json({"type": "select", "content": 7})
+            sync(tab1)
+            owner.receive_json()
+
+            with ws_client.websocket_connect(url) as tab2:
+                tab2.send_text(get_token("friend"))
+                receive_canvas(tab2)
+                skip_entry(tab2)
+                #owner가 받는 tab2의 입장 알림(friend 위치 move, count 3)
+                skip_joined(owner)
+                #두 번째 탭이 들어와도 선택 색이 이동 모드로 돌아가지 않음
+                assert api.ws.manager.selected[art_id]["friend"] == 7
+
+                #탭 하나만 닫으면 유지
+                tab2.close()
+                assert owner.receive_json() == {"type": "count", "content": 2}
+            assert api.ws.manager.selected[art_id]["friend"] == 7
+
+            #마지막 탭이 나가면 그 사람의 선택 색만 삭제
+            tab1.close()
+            assert owner.receive_json() == {"type": "leave", "content": {"user_id": "friend"}}
+            owner.receive_json()
+        assert "friend" not in api.ws.manager.selected[art_id]
+        assert api.ws.manager.selected[art_id]["tester"] == api.ws.MOVE_ONLY
