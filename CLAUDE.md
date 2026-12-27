@@ -22,7 +22,7 @@ PAINT TOGETHER: 여러 사용자가 번호가 매겨진 픽셀아트를 함께 �
 
 ## 현재 상태
 
-7단계와 툭 기능까지 완료·병합(PR #8 `503009f`, 2026-12-25). 현재 브랜치 `feature/test`에서 8단계 진행 중(아래 "8단계" 절). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`·`test_download.py`(PostgreSQL·Redis 필요)와 `test_images.py`·`test_took.py`(DB 불필요), 전체 115개(2026-12-26: DB 불필요 28개 통과 확인, 나머지는 마지막 전체 실행 2026-12-25에 110개 통과)이며 `backend/`에서 `python -m pytest`로 실행합니다. WebSocket 테스트는 메시지를 기다리다 멈출 수 있으니 Claude는 `timeout 120`처럼 시간 제한을 걸고 **한 번만** 돌립니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
+7단계와 툭 기능까지 완료·병합(PR #8 `503009f`, 2026-12-25). 현재 브랜치 `feature/test`에서 8단계 진행 중(아래 "8단계" 절). 테스트는 `test_projects.py`·`test_users.py`·`test_ws.py`·`test_download.py`(PostgreSQL·Redis 필요)와 `test_images.py`·`test_took.py`(DB 불필요), 전체 122개 통과(2026-12-26, 약 24초)이며 `backend/`에서 `python -m pytest`로 실행합니다. WebSocket 테스트는 메시지를 기다리다 멈출 수 있으니 Claude는 `timeout 120`처럼 시간 제한을 걸고 **한 번만** 돌립니다. `frontend/`는 비어 있고, 린트 설정은 아직 없습니다.
 
 실행: `source .venv/bin/activate` → `cd backend` → `uvicorn main:app --reload`. 반드시 `backend/`에서 실행합니다. 문서는 `http://127.0.0.1:8000/docs`.
 
@@ -65,13 +65,14 @@ Redis: Homebrew `redis`, 개발용 0번·테스트용 1번(`.env`의 `REDIS_URL`
 - WebSocket은 `with TestClient(app)`(fixture `ws_client`)로 루프 하나를 공유. `set_ws_redis`(autouse)가 `api.ws`·`api.api`의 `redis_client`를 테스트용 1번으로 바꾸고 전후에 비움(동기 클라이언트로 값 확인, 비동기 클라이언트는 한 `asyncio.run` 안에서만). `set_ws_session`이 `api.ws.SessionLocal`을 교체, 팔레트는 `get_base_color`를 monkeypatch(테스트 DB의 `COLOR`가 비어 있음).
 - TestClient는 `with ws:`를 나갈 때 서버 작업을 취소하므로 정리 결과는 `wait_until`로 기다린 뒤 나가고, 남은 사람의 알림을 확인하려면 나가는 쪽이 `with` 안에서 `close()`. 서버가 먼저 닫은 연결은 `ws.close()`를 불러야 서버가 앎. 입장 알림은 `skip_entry`(3개)·`skip_joined`(2개), 응답 없는 메시지는 `sync(ws)`(뒤이어 보낸 채팅이 돌아오면 처리 완료).
 - 가짜 객체: `FakeMember`(끼어들기 재현), `BrokenRedis`·`DeadRedis`·`PipelineDownRedis`(Redis 실패 재현). 방 상태를 손으로 만드는 테스트는 새 상태(`positions`·`selected`·`last_took`)를 넣을 때 함께 고쳐야 함.
+- monkeypatch에는 가짜 클래스가 아니라 **인스턴스**(`BrokenRedis()`)를 넘김. `api.*`가 import한 이름만 가짜로 바뀌므로 진짜 함수는 원래 모듈(`db.color_util`)에서 직접 import하면 됨. 동기 테스트에서 `async` 메서드는 `asyncio.run(...)`.
 - 다운로드 테스트(`test_download.py`)는 `test_ws.py`의 fixture를 재사용하고 `api.projects.redis_client`도 교체.
 
 ## 8단계 백엔드 테스트·안정성 (진행 중, `feature/test`)
 
 - **8단계 테스트는 사용자가 직접 작성**(2026-12-25 결정, Claude는 확인·안내). 단, 사용자가 "너가 짜줘"라고 하면 Claude가 작성(2026-12-26 `crop_image` 경계값·`convert.py` 테스트). 새 기능 없이 빈 곳 채우기.
 - 순서: 8-1 커버리지 측정(완료) → 8-2 의미 있는 빈 곳 테스트(100%가 목표 아님) → 8-3 다중 사용자 스크립트(수십 연결이 동시에 칠한 뒤 모두의 그림 = 서버 그림인지) → 8-4 예외 처리 개선 → 8-5 성능은 측정 후 필요한 곳만(미리보기 12장, 다운로드 폰 규격, `get_base_color` 캐시, 초당 칠하기 처리량).
-- 8-1 결과(툭 추가 후 재측정 92%, 2026-12-26, 툭 쪽 새 빈 곳 없음, 명령 `--cov=api --cov=image --cov=db --cov=schemas --cov-branch --cov-report=term-missing`). 8-2 완료(2026-12-26): `projects.py` 109줄(`test_invite_with_invalid_type_token`, 사용자 작성, 같은 키로 `type`만 바꾼 토큰, 109줄은 방어용으로 남김, 로그인 토큰은 `type`이 없어 111줄 `KeyError`로 감), `crop_image` 경계값 20·21·1600·1601(`test_img_size_out_of_range`·`_in_range`), `convert.py` `PaletteError`·`LevelError`(100%). ① `ws.py` 345-346 토큰 전에 끊기(완료: `test_disconnect_before_verification`, 사용자 작성, 확인하는 건 `with`를 나갈 때 예외가 안 남 — 안 잡으면 TestClient가 서버 예외를 다시 던져 FAILED). **8-2 남은 것(다음에 어느 것부터·누가 쓸지 물어보기)**: ② 138-139 `save_all`의 `smembers` 실패(기존 `BrokenRedis`는 smembers 성공) → 예외 안 냄, ③ 205-208 `sync_all`에서 첫 사람 전송이 `WebSocketDisconnect`/`RuntimeError` → 두 번째 사람은 `canvas` 받음, ④ 진짜 `get_base_color`(테스트 DB에 색 넣고 딕셔너리 확인, 빈 테이블 → `{}`). ⑤ 설계 문제(8-4로 미뤄도 됨): 로그인이 `make_token`을 안 쓰고 `jwt.encode`를 따로 불러 `"auth"` 분기가 죽은 코드, 모르는 `_type`이면 `payload` 없음(사용자 결정 필요). 둬도 됨: `pixel.py` `main()`, `color_seed.py`, `get_db`, 안 쓰는 `euclidean`(지울지 결정).
+- 8-1(2026-12-26 재측정 92%, 명령 `--cov=api --cov=image --cov=db --cov=schemas --cov-branch --cov-report=term-missing`). **8-2 완료(2026-12-26, 94%, `ws.py`·`projects.py`·`convert.py`·`color_util.py` 100%)**: 잘못된 `type` 초대 토큰 → 400·참여 안 됨(`test_invite_with_invalid_type_token`, 109줄은 방어용으로 남김, 로그인 토큰은 `type`이 없어 111줄 `KeyError`로 감), `crop_image` 경계값 20·21·1600·1601, `convert_to_pixel`의 `PaletteError`·`LevelError`, 토큰 전에 끊기(`test_disconnect_before_verification`, 확인하는 건 예외가 새어 나가지 않음), `save_all`의 `smembers` 실패(`BlindRedis`), `sync_all`에서 앞 두 사람 실패(`WebSocketDisconnect`·`RuntimeError`)해도 마지막 사람은 진짜 `canvas` 받음, 진짜 `get_base_color`(`test_projects.py`, `insert_colors`, 3색·빈 테이블·88색 = `seed_colors`). 남은 빈 곳은 의도한 것: `auth.py` 43·45->49(`make_token`, 8-4에서 결정: 로그인이 `jwt.encode`를 따로 불러 `"auth"` 분기가 죽은 코드, 모르는 `_type`이면 `payload` 없음), `color_seed.py`·`get_db`·`pixel.py` `main()`(둠), `euclidean`(지울지 결정). **다음: 8-3 다중 사용자 스크립트**(실제 서버, 비동기 WebSocket 클라이언트 필요 → 개념·흐름 설명부터).
 - 8-4 후보: 방마다 `asyncio.Lock`(같은 칸 동시 칠하기·같은 B 동시 툭의 전송 순서, 6단계 미체크 항목), 업로드 최소 50px 422, `apply_edge` 매개변수 이름(`original_img`가 격자)·안 쓰는 `filter_ratio`·상수 정리, `join_room`의 `session.close()`가 이벤트 루프에서 실행됨, `took` 미적중 분기의 안 쓰는 `color` 변수, `jwt.decode`에 `exp` 필수 옵션(지금은 `exp` 없는 토큰도 통과), `join_room` 토큰 확인 단계의 예상 못 한 예외(DB 실패 등)도 1011로 닫기(지금은 `HTTPException`·`WebSocketDisconnect`만 잡아 uvicorn이 로그만 남기고 끊음).
 
 ## 나중에 할 일
@@ -83,7 +84,7 @@ Redis: Homebrew `redis`, 개발용 0번·테스트용 1번(`.env`의 `REDIS_URL`
 
 - 컴퓨터공학과 2학년, 웹 개발 경험 없이 연습용으로 개발. SQLD 보유라 DB 기초 설명은 짧게.
 - 기능 코드는 사용자가 쓰고 Claude는 확인·테스트 작성(8단계 테스트는 사용자). 설명 순서는 **흐름(시점별로 누가 무엇을 들고 있나) → 이번 범위 → 명세**.
-- 이해한 개념(다시 설명하지 않음): REST·상태 코드·Pydantic·`Depends`·트랜잭션, `async`/`await`(기다리는 동안 양보, `await` 없이 부르면 실행 안 됨, `def` API·의존성은 FastAPI가 스레드로 실행, `async def` 안의 일반 함수는 `run_in_threadpool`), 확인과 정리 사이의 `await` 끼어들기, `try`/`except`/`finally`(`except` 안의 예외는 옆 `except`가 못 잡음, `CancelledError`는 `Exception`이 아님, `finally` 안 `return`은 예외를 삼킴), 바이트·base64(JSON에 넣을 때만), `time.monotonic()` vs `datetime`, 브레젠험, Redis 파이프라인(명령은 등록만, `execute`에서 전송), 커버리지(실행 여부만 보고 검증은 안 봄).
+- 이해한 개념(다시 설명하지 않음): REST·상태 코드·Pydantic·`Depends`·트랜잭션, `async`/`await`(기다리는 동안 양보, `await` 없이 부르면 실행 안 됨, `def` API·의존성은 FastAPI가 스레드로 실행, `async def` 안의 일반 함수는 `run_in_threadpool`), 확인과 정리 사이의 `await` 끼어들기, `try`/`except`/`finally`(`except` 안의 예외는 옆 `except`가 못 잡음, `CancelledError`는 `Exception`이 아님, `finally` 안 `return`은 예외를 삼킴), 바이트·base64(JSON에 넣을 때만), `time.monotonic()` vs `datetime`, 브레젠험, Redis 파이프라인(명령은 등록만, `execute`에서 전송), 커버리지(실행 여부만 보고 검증은 안 봄), 경계값 테스트, pytest FAILED(본문 예외·assert)와 ERROR(fixture 실패), 클래스와 인스턴스(`self`는 인스턴스에서 부를 때만 채워짐), `lambda`에는 식만(`raise` 불가), WebSocket에서 잡지 않은 예외는 uvicorn이 로그만 남기고 끊음(그래서 `join_room`이 직접 1011·정리).
 
 ## 작업 방식 (readme.md 지침, 반드시 준수)
 
