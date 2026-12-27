@@ -457,6 +457,9 @@ def test_sync_when_room_disappears(set_ws_redis):
     first = FakeMember(remove_second_room)
     manager.rooms[1] = {first: "A"}
     manager.rooms[2] = {FakeMember(): "B"}
+    #방을 손으로 만들 때는 Lock도 함께 (없으면 sync_all이 KeyError로 방을 조용히 건너뜀)
+    manager.locks[1] = asyncio.Lock()
+    manager.locks[2] = asyncio.Lock()
     set_ws_redis.set("canvas:1", bytes(1))
     set_ws_redis.set("canvas:2", bytes(1))
 
@@ -473,6 +476,7 @@ def test_sync_when_own_room_disappears(set_ws_redis):
         set_ws_redis.delete("canvas:1")
 
     manager.rooms[1] = {FakeMember(remove_room): "A", FakeMember(): "B"}
+    manager.locks[1] = asyncio.Lock()
     set_ws_redis.set("canvas:1", bytes(1))
 
     #에러 없이 끝나야 함
@@ -492,6 +496,7 @@ def test_missing_canvas_is_skipped(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
     member = FakeMember()
     manager.rooms[1] = {member: "A"}
+    manager.locks[1] = asyncio.Lock()
     set_ws_redis.sadd("changed", 1)
     ran = []
 
@@ -561,6 +566,7 @@ def test_sync_all_survives_redis_failure(monkeypatch):
     manager = ConnectionManager()
     member = FakeMember()
     manager.rooms[1] = {member: "A"}
+    manager.locks[1] = asyncio.Lock()
     #동기화 중 Redis가 끊겨도 sync_all은 에러를 밖으로 내보내지 않음
     asyncio.run(manager.sync_all())
     assert member.received == []
@@ -1193,6 +1199,7 @@ def test_sync_first_fail_but_second_success(monkeypatch, set_ws_redis):
     last = FakeMember()
     members = {FakeMember(disconnected1):"a", FakeMember(disconnected2):"b", last:"c"}
     manager.rooms[art_id] = members
+    manager.locks[art_id] = asyncio.Lock()
     asyncio.run(manager.sync_all())
 
     #앞의 두 사람이 실패해도 마지막 사람은 Redis의 그림을 그대로 받음
