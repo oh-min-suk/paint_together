@@ -2,11 +2,14 @@ import base64
 import pytest
 from fastapi.testclient import TestClient
 from api.api import app
-from PIL import Image
+from PIL import Image, ImageDraw
 from io import BytesIO
-from image.quantize_color import get_rgb, distance, quantize_img
+from image.quantize_color import get_rgb, distance, quantize_img, restore_color
 from image.render import to_grid, get_scale, fit_screen, SCREEN_SIZES
 from db.color_seed import seed_colors
+from image.pixel import crop_image, restore_size, generate_pixel, apply_edge, WINDOW_LEVELS, EDGE_LEVELS
+from image.exception import ImageAreaError, PaletteError, LevelError
+from image.convert import convert_to_pixel, make_preview
 import numpy as np
 
 client = TestClient(app)
@@ -202,3 +205,76 @@ def test_fit_screen_exact_wallpaper_sizes():
     grid = np.ones((60, 80), dtype = np.uint8)
     for screen in SCREEN_SIZES.values():
         assert fit_screen(grid, palette, *screen).size == screen
+
+def test_img_size_out_of_range():
+    img = Image.new("RGB", (2000, 2000))
+    #경계 바로 바깥: 20px 이하, 1600px 초과 (가로·세로 각각)
+    out_areas = [(0, 0, 20, 21), (0, 0, 21, 20),
+                 (0, 0, 1601, 100), (0, 0, 100, 1601)]
+
+    for area in out_areas:
+        with pytest.raises(ImageAreaError):
+            crop_image(img, area)
+
+def test_img_size_in_range():
+    img = Image.new("RGB", (2000, 2000))
+    #경계 바로 안쪽: 21px, 1600px는 허용
+    for size in (21, 1600):
+        assert crop_image(img, (0, 0, size, size)).size == (size, size)
+
+def test_convert_palette_without_black():
+    img = Image.new("RGB", (100, 100))
+    #검정(윤곽 색)이 없는 팔레트
+    palette = {1: 0xFFFFFF, 2: 0xFF0000}
+    with pytest.raises(PaletteError):
+        convert_to_pixel(img, palette, (0, 0, 100, 100), 0, 0)
+
+def test_convert_invalid_level():
+    img = Image.new("RGB", (100, 100))
+    palette = {1: 0x000000, 2: 0xFFFFFF}
+    #(window_level, edge_level): 각 단계 범위 바로 바깥
+    for levels in [(3, 0), (-1, 0), (0, 4), (0, -1)]:
+        with pytest.raises(LevelError):
+            convert_to_pixel(img, palette, (0, 0, 100, 100), *levels)
+
+#그라데이션 바탕 + 여러 색 도형 + 검은 선: 윤곽(Canny)이 실제로 잡히고 색도 여러 개인 사진 같은 그림
+def make_photo_like(width:int, height:int) -> Image.Image:
+    arr = np.zeros((height, width, 3), dtype = np.uint8)
+    arr[:, :, 0] = np.linspace(0, 255, width, dtype = np.uint8)[None, :]
+    arr[:, :, 1] = np.linspace(0, 255, height, dtype = np.uint8)[:, None]
+    arr[:, :, 2] = 128
+    img = Image.fromarray(arr)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 30, 180, 150), fill = (220, 40, 40))
+    draw.ellipse((200, 60, 360, 220), fill = (30, 160, 60))
+    draw.line((0, 280, width, 20), fill = (0, 0, 0), width = 6)
+    return img
+
+def test_preview_matches_convert():
+    #미리보기는 전처리·자르기·median을 재사용하도록 바뀜 -> 12가지 모두 하나씩 변환한 결과와 픽셀 단위로 같아야 함
+    img = make_photo_like(430, 320)
+    #410x305: 어느 window로도 나누어떨어지지 않아 가장자리의 덜 찬 칸까지 확인
+    area = (10, 5, 420, 310)
+    previews = make_preview(img, seed_colors, area)
+
+    for window_level, window_size in WINDOW_LEVELS.items():
+        for edge_level in EDGE_LEVELS.keys():
+            grid = convert_to_pixel(img, seed_colors, area, window_level, edge_level)
+            expected = restore_size(restore_color(grid, seed_colors), window_size)
+            assert np.array_equal(np.array(previews[window_level][edge_level]), np.array(expected))
+
+    #윤곽이 실제로 그려지는 그림인지 확인 (윤곽이 없으면 단계끼리 결과가 같아 위 비교가 약해짐)
+    assert not np.array_equal(np.array(previews[0][0]), np.array(previews[0][3]))
+
+def test_apply_edge_does_not_modify_input():
+    #미리보기는 window마다 median 결과 하나를 윤곽 단계 4개가 함께 씀 -> apply_edge가 원본을 바꾸면 다음 단계가 오염됨
+    #윤곽 단계는 높을수록 앞 단계의 윤곽을 포함해서, 원본이 바뀌어도 위 비교 테스트로는 드러나지 않으므로 따로 확인
+    img = make_photo_like(430, 320)
+    img_arr = np.array(img)
+    base_pixel = generate_pixel(img, WINDOW_LEVELS[0])
+    before = base_pixel.copy()
+
+    result = apply_edge(base_pixel, img_arr, WINDOW_LEVELS[0], *EDGE_LEVELS[3])
+    assert np.array_equal(base_pixel, before)
+    #윤곽이 실제로 그려졌는지도 확인 (안 그려졌다면 원본이 안 바뀐 게 당연함)
+    assert not np.array_equal(result, before)

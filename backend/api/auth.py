@@ -35,23 +35,19 @@ def get_participant_art(art_id:int,
 
     #권한 확인된 경우
     return art
-        
 
-def make_token(identity:str, ttl:int, _type:str = "auth"):
-    #ttl은 시간단위
-    if(_type == "auth"):
-        payload = {"sub":identity,
-                "exp":datetime.now(timezone.utc) + timedelta(hours = ttl)}
-    if(_type == "invite"):
-        payload = {"art_id":identity,
-                   "type":"invite",
-                "exp":datetime.now(timezone.utc) + timedelta(hours = ttl)}
-    return jwt.encode(payload, JWT_SECRET_KEY, algorithm= ALG)
-    
+def make_access_token(identity:str):
+    payload = {"sub": identity, "exp": datetime.now(timezone.utc) + timedelta(hours = AUTH_TTL)}
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm = ALG)
+
+def make_invite_token(art_id:int):
+    payload = {"art_id": art_id, "type":"invite", "exp": datetime.now(timezone.utc) + timedelta(hours = INVITE_TTL)}
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm = ALG)
+
 def get_user_by_token(token_str, session):
     #위조, 만료 여부 확인
     try:
-        decoded = jwt.decode(token_str, JWT_SECRET_KEY, algorithms = [ALG])
+        decoded = jwt.decode(token_str, JWT_SECRET_KEY, algorithms = [ALG], options={"require": ["exp"]})
     except jwt.InvalidTokenError:
         raise HTTPException(status_code = 401, detail = "invalid token")
     

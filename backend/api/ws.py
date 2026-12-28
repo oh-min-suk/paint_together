@@ -37,6 +37,8 @@ class ConnectionManager():
         self.selected:Dict[int,Dict[str,int]] = {}
         #툭 쿨타임
         self.last_took:Dict[int,Dict[str,float]] = {}
+        #mutex lock
+        self.locks:Dict[int,asyncio.Lock] = {}
         
     #연결 수락 후 room에 추가
     async def connect(self, user_id, art_id, websocket, painted):
@@ -48,6 +50,7 @@ class ConnectionManager():
             self.positions[art_id] = {}
             self.selected[art_id] = {}
             self.last_took[art_id] = {}
+            self.locks[art_id] = asyncio.Lock()
         else:
             #방에 추가
             self.rooms[art_id][websocket] = user_id
@@ -65,7 +68,8 @@ class ConnectionManager():
         self.select(art_id, user_id, color)
         
         #위치 및 이미지 최신본 전달
-        await self.send_canvas(art_id, websocket)
+        async with self.locks[art_id]:
+            await self.send_canvas(art_id, websocket)
         await self.send_positions(art_id, websocket)
         
         #방 참가자들에게 신규 참가자 위치 전달
@@ -113,6 +117,7 @@ class ConnectionManager():
                     self.positions.pop(art_id, None)
                     self.selected.pop(art_id, None)
                     self.last_took.pop(art_id, None)
+                    self.locks.pop(art_id, None)
             #저장 도중 아무도 안 들어왔으면 인원 알림 없이 끝
             if len(room) == 0:
                 return
@@ -194,10 +199,11 @@ class ConnectionManager():
                 room = list(self.rooms[art_id])
             except KeyError:
                 continue
-                
+    
             for websocket in room:
                 try:
-                    await self.send_canvas(art_id, websocket)
+                    async with self.locks[art_id]:
+                        await self.send_canvas(art_id, websocket)
                 except KeyError:
                     break
                 except RedisError:
@@ -241,6 +247,9 @@ class ConnectionManager():
     
     def select(self, art_id, user_id, color):
         self.selected[art_id][user_id] = color
+    
+    def get_lock(self, art_id):
+        return self.locks[art_id]
     
     async def paint_cells(self, art_id, cells, width, color):
         async with redis_client.pipeline(transaction = True) as pipe:
@@ -344,13 +353,16 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
         return
     except WebSocketDisconnect:
         return
+    except Exception:
+        await websocket.close(code=1011)
+        return
     
     #인증 통과하면 room에 추가
-    session.close()
+    await run_in_threadpool(session.close)
     
     try:
         await manager.connect(user_id, art_id, websocket, painted)
-        
+        lock = manager.get_lock(art_id)
         #사용자가 보낸 json 받아서 처리 후 broadcast
         while True:
             try:
@@ -365,9 +377,10 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
                     content = msg.get("content")
                     x,y,color = content["x"], content["y"], content["color"]
                     msg["content"]["user_id"] = user_id
-                    await manager.paint(art_id, x, y, width, color)
-                    manager.move(art_id, user_id, x, y)
-                    await manager.broadcast(art_id, msg)
+                    async with lock:
+                        await manager.paint(art_id, x, y, width, color)
+                        manager.move(art_id, user_id, x, y)
+                        await manager.broadcast(art_id, msg)
                 elif(msg.get("type") == "chat"):
                     #형식 검증 후 전송
                     msg = verify_chat(msg)
@@ -389,8 +402,9 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
                     manager.select(art_id, user_id, msg.content)
                 elif(msg.get("type") == "took"):
                     msg = TookMessage.model_validate(msg)
-                    msg = await manager.took(art_id, user_id, msg.content, width, height)
-                    await manager.broadcast(art_id, msg)
+                    async with lock:
+                        msg = await manager.took(art_id, user_id, msg.content, width, height)
+                        await manager.broadcast(art_id, msg)
                 else:
                     raise ValueError
             except ValueError:

@@ -7,12 +7,13 @@ import pytest
 import base64
 import asyncio
 import time
-from api.ws import ConnectionManager
+from api.ws import ConnectionManager, manager
 import api.ws
 import redis
 import redis.asyncio
 from redis.exceptions import RedisError
-from config.settings import TEST_REDIS_URL
+from config.settings import TEST_REDIS_URL, JWT_SECRET_KEY
+import jwt
 from db.color_seed import seed_colors
 
 #입장하면 가장 먼저 오는 canvas를 bytes로 꺼냄
@@ -104,13 +105,30 @@ def test_join_room_and_broadcast(ws_client):
             second.close()
             assert first.receive_json() == {"type": "count", "content": 1}
 
+def test_join_room_unexpected_error(ws_client, monkeypatch):
+    art_id = request_helper("cat").json()["art_id"]
+    token = get_token()
+
+    #토큰 확인 단계에서 예상 못 한 예외(DB 실패 등)가 나면 1011로 닫고 방에 넣지 않음
+    def broken_check(token, art_id, session):
+        raise RuntimeError("db down")
+    monkeypatch.setattr("api.ws.check_access", broken_check)
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(token)
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+        assert closed.value.code == 1011
+    assert art_id not in manager.rooms
+
 def test_join_room_rejected(ws_client):
     art_id = request_helper("cat").json()["art_id"]
 
-    #가짜 토큰, 참여자가 아님, 없는 그림
+    #가짜 토큰, 참여자가 아님, 없는 그림, exp 없는 토큰(참여자 tester의 진짜 서명)
     cases = [(art_id, "abc"),
              (art_id, get_token("stranger")),
-             (art_id + 100, get_token())]
+             (art_id + 100, get_token()),
+             (art_id, jwt.encode({"sub": "tester"}, JWT_SECRET_KEY, algorithm = "HS256"))]
 
     for target, token in cases:
         with ws_client.websocket_connect(f"/ws/projects/{target}") as ws:
@@ -457,6 +475,9 @@ def test_sync_when_room_disappears(set_ws_redis):
     first = FakeMember(remove_second_room)
     manager.rooms[1] = {first: "A"}
     manager.rooms[2] = {FakeMember(): "B"}
+    #방을 손으로 만들 때는 Lock도 함께 (없으면 sync_all이 KeyError로 방을 조용히 건너뜀)
+    manager.locks[1] = asyncio.Lock()
+    manager.locks[2] = asyncio.Lock()
     set_ws_redis.set("canvas:1", bytes(1))
     set_ws_redis.set("canvas:2", bytes(1))
 
@@ -473,6 +494,7 @@ def test_sync_when_own_room_disappears(set_ws_redis):
         set_ws_redis.delete("canvas:1")
 
     manager.rooms[1] = {FakeMember(remove_room): "A", FakeMember(): "B"}
+    manager.locks[1] = asyncio.Lock()
     set_ws_redis.set("canvas:1", bytes(1))
 
     #에러 없이 끝나야 함
@@ -492,6 +514,7 @@ def test_missing_canvas_is_skipped(monkeypatch, set_ws_redis):
     manager = ConnectionManager()
     member = FakeMember()
     manager.rooms[1] = {member: "A"}
+    manager.locks[1] = asyncio.Lock()
     set_ws_redis.sadd("changed", 1)
     ran = []
 
@@ -561,6 +584,7 @@ def test_sync_all_survives_redis_failure(monkeypatch):
     manager = ConnectionManager()
     member = FakeMember()
     manager.rooms[1] = {member: "A"}
+    manager.locks[1] = asyncio.Lock()
     #동기화 중 Redis가 끊겨도 sync_all은 에러를 밖으로 내보내지 않음
     asyncio.run(manager.sync_all())
     assert member.received == []
@@ -1161,3 +1185,42 @@ def test_took_target_leaves_during_paint():
     assert "B" not in manager.positions[1]
     assert result["content"]["target_id"] == "B"
     assert result["content"]["color"] == 5
+
+def test_disconnect_before_verification(ws_client):
+    art_id = request_helper("cat").json()["art_id"]
+    url = f"/ws/projects/{art_id}"
+    #토큰 안 보내고 종료
+    with ws_client.websocket_connect(url) as tester:
+        tester.close()
+
+class BlindRedis(BrokenRedis):
+    async def smembers(self, key):
+        raise RedisError
+
+def test_save_all_smembers_fail(monkeypatch):
+    manager = ConnectionManager()
+    monkeypatch.setattr("api.ws.redis_client",BlindRedis())
+    
+    asyncio.run(manager.save_all())
+
+def test_sync_first_fail_but_second_success(monkeypatch, set_ws_redis):
+    art_id = request_helper("cat").json()["art_id"]
+    set_ws_redis.set(f"canvas:{art_id}", b'0000000000')
+    manager = ConnectionManager()
+    
+    async def disconnected1():
+        raise WebSocketDisconnect(code = 1006)
+    
+    async def disconnected2():
+        raise RuntimeError
+    
+    last = FakeMember()
+    members = {FakeMember(disconnected1):"a", FakeMember(disconnected2):"b", last:"c"}
+    manager.rooms[art_id] = members
+    manager.locks[art_id] = asyncio.Lock()
+    asyncio.run(manager.sync_all())
+
+    #앞의 두 사람이 실패해도 마지막 사람은 Redis의 그림을 그대로 받음
+    canvas = base64.b64encode(b'0000000000').decode('utf-8')
+    assert last.received == [{"type": "canvas", "content": canvas}]
+    

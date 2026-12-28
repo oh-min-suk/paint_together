@@ -1,14 +1,11 @@
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from pwdlib import PasswordHash
-from datetime import datetime, timedelta, timezone
-import jwt
 
 from db.session import get_db
 from schemas.user import UserInfo, UserInfoResponse, LogInInfo, JWTResponse
 from db.models import Participants
-from config.settings import JWT_SECRET_KEY
-from api.auth import get_current_user, AUTH_TTL, ALG
+from api.auth import get_current_user, make_access_token
 router = APIRouter()
 
 @router.post("/users",response_model = UserInfoResponse, status_code = 201)
@@ -46,9 +43,7 @@ def make_JWT(log_info:LogInInfo, session:Session = Depends(get_db)):
         raise HTTPException(status_code = 401, detail = "invalid id or password")
     
     #JWT 발급
-    token = jwt.encode({"sub": user.user_id, 
-                "exp": datetime.now(timezone.utc) + timedelta(hours = AUTH_TTL)}
-               , JWT_SECRET_KEY, algorithm= ALG)
+    token = make_access_token(user.user_id)
     
     return {"access_token": token, "token_type": "bearer"}
 

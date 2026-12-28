@@ -98,3 +98,9 @@ def test_me_invalid_token():
                   make_token("tester", 1, key = "x" * 32),
                   make_token("ghost", 1)]:
         assert get_me(token).status_code == 401
+
+def test_me_token_without_exp():
+    enroll_helper()
+    #exp만 빠진 진짜 서명 토큰: 만료 검사를 건너뛰면 영원히 유효해지므로 거부해야 함
+    token = jwt.encode({"sub": "tester"}, JWT_SECRET_KEY, algorithm = "HS256")
+    assert get_me(token).status_code == 401
