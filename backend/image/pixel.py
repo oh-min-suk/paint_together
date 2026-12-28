@@ -55,25 +55,31 @@ def crop_image(img:Image.Image, area:tuple[int, int, int, int]) -> Image.Image:
 #이미지 픽셀화
 def generate_pixel(img:Image.Image, window_size:int) -> np.ndarray:
     #결과 담을 배열 생성
-    img_arr = np.array(img)
-    width, height = img.size
-    result_x = math.ceil(width/window_size)
-    result_y = math.ceil(height/window_size)
-    result_arr = np.zeros((result_y,result_x,3), dtype=np.uint8)
+    img_arr = np.array(img, dtype = np.float32)
+    width, height = img_arr.shape[1], img_arr.shape[0]
+    dw = (window_size - (width % window_size)) % window_size
+    dh = (window_size - (height % window_size)) % window_size
     
-    x,y = 0,0
-    #window_size x window_size의 window 내에서 median 추출
-    while y < height:
-        x = 0
-        while x < width:
-            area = img_arr[y:y+window_size, x:x+window_size, :]
-            tmp = np.median(area, axis = (0,1))
-            result_arr[y//window_size][x//window_size] = tmp
-            x += window_size
-        y += window_size
+    #window_size의 배수로 만들고 median 계산
+    img_arr = np.pad(img_arr, ((0,dh), (0,dw), (0,0)), constant_values = np.nan)
+    img_arr = img_arr.reshape((height+dh)//window_size, window_size, (width+dw)//window_size, window_size, 3)
+    
+    #nanmedian은 연산 속도 느려서 중심부는 median으로 처리 후 테두리만 nanmedian 사용
+    if(dw == dh == 0):
+        img_arr = np.median(img_arr, axis = (1,3))
+    else:
+        tmp = img_arr
+        img_arr = np.zeros(((height+dh)//window_size, (width+dw)//window_size, 3))
+        center_arr = np.median(tmp[0:-1,:,0:-1,:,:], axis = (1,3))
+        btm_arr = np.nanmedian(tmp[-1:,:,0:-1,:,:], axis = (1,3))
+        right_arr = np.nanmedian(tmp[:,:,-1:,:,:], axis = (1,3))
+        
+        img_arr[0:-1,0:-1,:] = center_arr
+        img_arr[-1:,0:-1,:] = btm_arr
+        img_arr[:,-1:,:] = right_arr
     
     #(y,x,c)
-    return result_arr
+    return img_arr.astype(dtype = np.uint8)
 
 #원본 이미지에서 edge 추출
 def detect_edge(img_arr:np.ndarray,
@@ -102,24 +108,17 @@ def restore_size(img_arr:np.ndarray, ratio:int) -> Image.Image:
 def filter_edge(edge_arr:np.ndarray, window_size:int, ratio:float = 0.1) -> np.ndarray:
     #결과 담을 배열 생성
     width, height = edge_arr.shape[1], edge_arr.shape[0]
-    result_x = math.ceil(width/window_size)
-    result_y = math.ceil(height/window_size)
-    result_arr = np.zeros((result_y,result_x), dtype=np.uint8)
+    dw = (window_size - (width % window_size)) % window_size
+    dh = (window_size - (height % window_size)) % window_size
     
-    x,y = 0,0
-    #window_size x window_size의 window 내에서 
-    #edge판정 pixel이 ratio이상이면 픽셀아트에서도 edge로 판정
-    while y < height:
-        x = 0
-        while x < width:
-            area = edge_arr[y:y+window_size, x:x+window_size]
-            tmp = np.mean(area, axis = (0,1)) > ratio
-            result_arr[y//window_size][x//window_size] = tmp
-            x += window_size
-        y += window_size
+    #window_size의 배수로 만들고 mean 계산
+    edge_arr = np.pad(edge_arr, ((0,dh), (0,dw)), constant_values = np.nan)
+    edge_arr = edge_arr.reshape((height+dh)//window_size, window_size, (width+dw)//window_size, window_size)
+    edge_arr = np.nanmean(edge_arr, axis = (1,3))
+    edge_arr = (edge_arr > ratio)*255
     
     #(y,x,c)
-    return result_arr*255
+    return edge_arr.astype(dtype = np.uint8)
 
 #원본 픽셀아트와 edge 합치기
 def add_edge(img_arr:np.ndarray, edge_arr:np.ndarray)->np.ndarray:

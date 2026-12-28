@@ -190,7 +190,7 @@ async def download(size:Literal["phone", "pc"], session:Session = Depends(get_db
         result = tmp.painted
     #완성 확인
     if 0 in result:
-        raise HTTPException(status_code = 409, detail = "doesn't completed yet")
+        raise HTTPException(status_code = 409, detail = "not completed yet")
 
     #비율 조절 및 byte 변환
     base_color = await run_in_threadpool(get_base_color, session)
