@@ -366,6 +366,18 @@ def test_invite_with_invalid_type_token():
         link = session.get(ParticipantsArt, ("friend",art_id))
         assert link is None
 
+def test_invite_without_exp():
+    art_id = request_helper("cat").json()["art_id"]
+    #진짜 초대 토큰과 exp 하나만 다름
+    payload = {"art_id": art_id, "type": "invite"}
+    fake_token = jwt.encode(payload, JWT_SECRET_KEY, ALG)
+
+    res = client.post("/projects/join", headers = auth_header("friend"), json = {"invite_token": fake_token})
+    assert res.status_code == 400
+
+    with SessionLocal_test() as session:
+        assert session.get(ParticipantsArt, ("friend", art_id)) is None
+
 #진짜 get_base_color: 다른 테스트는 api 모듈이 쓰는 이름을 가짜로 바꿔 두지만, 여기서는 db에서 직접 가져와 그대로 실행
 def insert_colors(session, colors):
     session.add_all([Color(color_num = num, color_code = code) for num, code in colors.items()])

@@ -353,9 +353,12 @@ async def join_room(art_id:int, websocket: WebSocket, session: Session = Depends
         return
     except WebSocketDisconnect:
         return
+    except Exception:
+        await websocket.close(code=1011)
+        return
     
     #인증 통과하면 room에 추가
-    session.close()
+    await run_in_threadpool(session.close)
     
     try:
         await manager.connect(user_id, art_id, websocket, painted)

@@ -14,7 +14,7 @@ from api.upload import check_file
 from image.convert import convert_to_pixel
 from image.exception import ImageAreaError
 from db.color_util import get_base_color
-from api.auth import get_current_user, make_token, INVITE_TTL, ALG, get_participant_art
+from api.auth import get_current_user, make_invite_token, get_participant_art, ALG
 from config.settings import JWT_SECRET_KEY
 from api.ws import manager, get_key
 from image.render import SCREEN_SIZES, make_result
@@ -86,7 +86,7 @@ def get_art_content(session:Session = Depends(get_db),
 def invite_user(session:Session = Depends(get_db),
                 art:Arts = Depends(get_participant_art)):
     #초대 토큰 생성
-    token = make_token(art.art_id, INVITE_TTL, "invite")
+    token = make_invite_token(art.art_id)
     
     return {"invite_token": token}
 
@@ -97,7 +97,7 @@ def join_user(token:InviteRequest,
     token_str = token.invite_token
     #토큰 위조, 만료 여부 확인
     try:
-        decoded = jwt.decode(token_str, JWT_SECRET_KEY, algorithms = [ALG])
+        decoded = jwt.decode(token_str, JWT_SECRET_KEY, algorithms = [ALG], options={"require": ["exp"]})
     except jwt.InvalidTokenError:
         raise HTTPException(status_code = 400, detail = "invalid token")
     

@@ -4,7 +4,6 @@ import math
 import numpy as np
 import cv2
 
-PIXEL_LIMIT = 128
 THRESHOLD1 = 200
 THRESHOLD2 = 300
 

@@ -12,7 +12,8 @@ import api.ws
 import redis
 import redis.asyncio
 from redis.exceptions import RedisError
-from config.settings import TEST_REDIS_URL
+from config.settings import TEST_REDIS_URL, JWT_SECRET_KEY
+import jwt
 from db.color_seed import seed_colors
 
 #입장하면 가장 먼저 오는 canvas를 bytes로 꺼냄
@@ -104,13 +105,30 @@ def test_join_room_and_broadcast(ws_client):
             second.close()
             assert first.receive_json() == {"type": "count", "content": 1}
 
+def test_join_room_unexpected_error(ws_client, monkeypatch):
+    art_id = request_helper("cat").json()["art_id"]
+    token = get_token()
+
+    #토큰 확인 단계에서 예상 못 한 예외(DB 실패 등)가 나면 1011로 닫고 방에 넣지 않음
+    def broken_check(token, art_id, session):
+        raise RuntimeError("db down")
+    monkeypatch.setattr("api.ws.check_access", broken_check)
+
+    with ws_client.websocket_connect(f"/ws/projects/{art_id}") as ws:
+        ws.send_text(token)
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+        assert closed.value.code == 1011
+    assert art_id not in manager.rooms
+
 def test_join_room_rejected(ws_client):
     art_id = request_helper("cat").json()["art_id"]
 
-    #가짜 토큰, 참여자가 아님, 없는 그림
+    #가짜 토큰, 참여자가 아님, 없는 그림, exp 없는 토큰(참여자 tester의 진짜 서명)
     cases = [(art_id, "abc"),
              (art_id, get_token("stranger")),
-             (art_id + 100, get_token())]
+             (art_id + 100, get_token()),
+             (art_id, jwt.encode({"sub": "tester"}, JWT_SECRET_KEY, algorithm = "HS256"))]
 
     for target, token in cases:
         with ws_client.websocket_connect(f"/ws/projects/{target}") as ws:
